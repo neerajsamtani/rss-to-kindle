@@ -17,6 +17,7 @@ uv run rss-to-kindle add <url>
 uv run rss-to-kindle remove <url>
 uv run rss-to-kindle history
 uv run rss-to-kindle preview <url>
+uv run rss-to-kindle preview paper.pdf
 ```
 
 For a local web service, bind Gunicorn to `127.0.0.1`, use one worker, and configure
@@ -25,7 +26,8 @@ private proxy. Docker deployment instructions are in [deploy/README.md](deploy/R
 
 ## Tests and lint
 
-The unittest suite covers configuration, extraction and pipeline behavior, and the web service:
+The unittest suite covers configuration, extraction and pipeline behavior, PDF reflow, and the
+web service:
 
 ```sh
 uv run python -m unittest discover -s tests -v
@@ -42,7 +44,10 @@ fetch workflow runs every six hours and can be started manually.
 
 The CLI coordinates the feed and article pipeline: `feed.py` parses RSS entries, `fetcher.py`
 downloads article pages, `extractor.py` cleans content and images, and `kindle.py` builds and
-sends EPUBs. `pipeline.py` coordinates one-off URL delivery. `state.py` tracks sent RSS article
+sends EPUBs. `pipeline.py` coordinates one-off URL delivery. When a URL serves a PDF,
+`extract_url_article` hands it to `pdf.py`, which uses pypdfium2 to rebuild paragraphs,
+headings, lists, and columns from text geometry and crops figures and equations from page
+renders. `state.py` tracks sent RSS article
 URLs in `~/.rss-to-kindle/sent.json`.
 
 The web service shares article fetching, extraction, EPUB generation, and SMTP delivery with the

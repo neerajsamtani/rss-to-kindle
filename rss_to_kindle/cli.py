@@ -533,14 +533,29 @@ def remove(url):
 @click.argument("url")
 @click.option("--output", "-o", type=click.Path(), default=None, help="Output path for the EPUB.")
 def preview(url, output):
-    """Generate an EPUB locally without sending to Kindle."""
+    """Generate an EPUB locally without sending to Kindle.
+
+    URL may also be the path of a local PDF file.
+    """
     session_cookie, connect_cookies = load_substack_cookies()
 
-    click.echo(f"Fetching: {url}")
     from .extractor import EmptyArticleError, LoginRequiredError, SubscriptionRequiredError
     from .fetcher import HTTPStatusError, PublicFetchError, UnsafeURL
     from .pipeline import PipelineError, extract_url_article
 
+    local_pdf = Path(url)
+    if local_pdf.suffix.lower() == ".pdf" and local_pdf.is_file():
+        from .pdf import extract_pdf_article
+
+        click.echo(f"Converting: {local_pdf}")
+        try:
+            article = extract_pdf_article(local_pdf.read_bytes(), local_pdf.name)
+        except EmptyArticleError as e:
+            raise click.ClickException(str(e)) from e
+        _write_preview(article, output)
+        return
+
+    click.echo(f"Fetching: {url}")
     try:
         article = extract_url_article(
             url,
@@ -563,6 +578,10 @@ def preview(url, output):
     except Exception as e:
         raise click.ClickException("The page could not be prepared as a readable article.") from e
 
+    _write_preview(article, output)
+
+
+def _write_preview(article, output: str | None) -> None:
     epub_data = build_epub(article)
 
     if output is None:

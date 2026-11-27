@@ -10,6 +10,7 @@ from httpcore._backends.sync import SyncBackend
 
 MAX_REDIRECTS = 8
 MAX_RESPONSE_BYTES = 12 * 1024 * 1024
+MAX_PDF_BYTES = 50 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 REQUEST_DEADLINE_SECONDS = 25
 USER_AGENT = "Mozilla/5.0 (compatible; rss-to-kindle/1.0)"
