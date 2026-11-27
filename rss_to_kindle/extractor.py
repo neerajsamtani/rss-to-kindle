@@ -12,6 +12,8 @@ from readability.cleaners import html_cleaner
 
 from .fetcher import (
     MAX_IMAGE_BYTES,
+    MAX_PDF_BYTES,
+    MAX_RESPONSE_BYTES,
     HTTPStatusError,
     PublicFetchError,
     UnsafeURL,
@@ -70,6 +72,12 @@ class Article:
     html_content: str
     images: dict[str, bytes] = field(default_factory=dict)
     cover_image_url: str | None = None
+    # A ready-made cover (such as a PDF's first page) used as-is instead of a generated one.
+    cover_image: bytes | None = None
+    # Navigation entries as (heading level, element id, title) for documents with sections.
+    toc: list[tuple[int, str, str]] = field(default_factory=list)
+    # Documents like PDFs carry their own title page, so the generated heading is redundant.
+    show_header: bool = True
 
 
 def _extract_meta(raw_html: str) -> dict[str, str | None]:
@@ -429,6 +437,8 @@ def extract_url_article(
 ) -> Article:
     """Fetch and extract a one-off URL without requiring a configured RSS feed."""
 
+    from .pdf import extract_pdf_article, is_pdf
+
     def stage_callback(stage: str) -> None:
         if on_stage is not None:
             on_stage(stage)
@@ -438,8 +448,17 @@ def extract_url_article(
 
     stage_callback("fetching")
     scoped_cookies = substack_cookies_for_url(url, session_cookie, connect_cookies)
-    page = safe_http_get(url, cookies=scoped_cookies)
+    is_pdf_url = urlparse(url).path.lower().endswith(".pdf")
+    page = safe_http_get(
+        url,
+        cookies=scoped_cookies,
+        max_bytes=MAX_PDF_BYTES if is_pdf_url else MAX_RESPONSE_BYTES,
+    )
     auth_cookie_sent = bool(scoped_cookies)
+
+    if page.status_code < 400 and is_pdf(page.content, page.headers.get("content-type", "")):
+        stage_callback("extracting")
+        return extract_pdf_article(page.content, page.url)
 
     # A redirect hop never carries cookies. If a public vanity URL redirected to a
     # canonical HTTPS Substack page, retry that final origin with only its own scoped
