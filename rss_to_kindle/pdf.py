@@ -110,7 +110,7 @@ MATH_FONTS = (
     "esint",
 )
 # Ordinary words of running prose, as opposed to numbers, symbols, or identifiers.
-PROSE_WORD_RE = re.compile(r"^[(\[\"'“‘]?[A-Za-z][a-z'’-]+[.,;:!?)\]\"'”’]*$")
+PROSE_WORD_RE = re.compile(r"^[(\[\"'“‘]?(?:[A-Za-z][a-z'’-]+|[A-Z][A-Z'’-]+)[.,;:!?)\]\"'”’]*$")
 # pdfium reports a hyphen that only exists because a word wrapped as one of these markers.
 SOFT_HYPHENS = {0x02, 0xAD, 0xFFFE}
 SOFT_HYPHEN = "­"
@@ -832,11 +832,30 @@ def _is_nonprose(line: _Line, em: float) -> bool:
     return False
 
 
+def _is_display_math(line: _Line, lo: float, hi: float, em: float) -> bool:
+    """A centered line with mathematical symbols between lines of text, such as a formula."""
+    width = hi - lo
+    if line.figure is not None or width < 15 * em:
+        return False
+    centered = (
+        abs((line.x0 + line.x1) / 2 - (lo + hi) / 2) < 2 * em
+        and line.x1 - line.x0 < 0.7 * width
+        and line.x0 - lo > 2 * em
+    )
+    symbols = any(ch in MATH_CHARS for ch in line.text) or any(w.math for w in line.words)
+    return centered and symbols
+
+
 def _crop_nonprose(
-    lines: list[_Line], em: float, page: _Page, renderer: "_Renderer", images: dict[str, bytes]
+    lines: list[_Line],
+    em: float,
+    page: _Page,
+    renderer: "_Renderer",
+    images: dict[str, bytes],
+    bounds: tuple[float, float],
 ) -> list[_Line]:
     """Replace runs of equation, table, or code lines with an image of that region."""
-    flags = [_is_nonprose(line, em) for line in lines]
+    flags = [_is_nonprose(line, em) or _is_display_math(line, *bounds, em) for line in lines]
 
     def tabular(line: _Line) -> bool:
         return any(b.x0 - a.x1 > 2 * em for a, b in zip(line.words, line.words[1:], strict=False))
@@ -882,9 +901,7 @@ def _crop_nonprose(
             else:
                 break
         strong = any(
-            sum(len(w.text) for w in line.words if w.math)
-            + sum(1 for ch in line.text if ch in MATH_CHARS)
-            > 0
+            any(w.math for w in line.words) or any(ch in MATH_CHARS for ch in line.text)
             for line in run
         )
         if len(run) == 1 and not strong and not _is_nonprose_strongly(run[0], em):
@@ -942,7 +959,7 @@ def _layout_page(
         for line in lines:
             _strip_noise(line)
         _attach_bullets(lines, dots)
-        lines = _crop_nonprose(lines, em, page, renderer, images)
+        lines = _crop_nonprose(lines, em, page, renderer, images, (lo, hi))
         lines += [item.figure for item in region if item.figure is not None]
         lines.sort(key=lambda line: (line.top, line.x0))
         text_lines = [line for line in lines if line.figure is None]
