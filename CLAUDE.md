@@ -45,9 +45,11 @@ fetch workflow runs every six hours and can be started manually.
 The CLI coordinates the feed and article pipeline: `feed.py` parses RSS entries, `fetcher.py`
 downloads article pages, `extractor.py` cleans content and images, and `kindle.py` builds and
 sends EPUBs. `pipeline.py` coordinates one-off URL delivery. When a URL serves a PDF,
-`extract_url_article` hands it to `pdf.py`, which uses pypdfium2 to rebuild paragraphs,
-headings, lists, and columns from text geometry and crops figures and equations from page
-renders. `state.py` tracks sent RSS article
+`extract_url_article` hands it to `pdf.py`, which uses pypdfium2. It segments each page into
+columns with a recursive XY-cut, rebuilds paragraphs, headings, lists, and footnotes from text
+geometry, and crops figures, equations, and tables from page renders. Keep its heuristics
+general: check changes against several kinds of PDF (scans, two-column papers, reports,
+slides), not just one document. `state.py` tracks sent RSS article
 URLs in `~/.rss-to-kindle/sent.json`.
 
 The web service shares article fetching, extraction, EPUB generation, and SMTP delivery with the
