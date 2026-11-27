@@ -114,6 +114,8 @@ div.figure, div.equation { text-align: center; margin: 1em 0; }
 div.figure img { max-width: 100%; }
 div.equation img { max-width: 100%; }
 blockquote { margin: 0.5em 1.5em; }
+ul.numbered { list-style: none; padding-left: 0.5em; }
+p.footnote { font-size: 0.85em; }
 """
 
 
