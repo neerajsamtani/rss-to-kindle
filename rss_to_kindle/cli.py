@@ -533,22 +533,32 @@ def remove(url):
 @click.argument("url")
 @click.option("--output", "-o", type=click.Path(), default=None, help="Output path for the EPUB.")
 def preview(url, output):
-    """Generate an EPUB locally without sending to Kindle."""
+    """Generate an EPUB locally without sending to Kindle.
+
+    URL may also be the path of a local PDF file.
+    """
     session_cookie, connect_cookies = load_substack_cookies()
 
-    click.echo(f"Fetching: {url}")
     from .extractor import EmptyArticleError, LoginRequiredError, SubscriptionRequiredError
     from .fetcher import HTTPStatusError, PublicFetchError, UnsafeURL
     from .pipeline import PipelineError, extract_url_article
 
+    local_pdf = Path(url)
+    is_local_pdf = local_pdf.suffix.lower() == ".pdf" and local_pdf.is_file()
+    click.echo(f"{'Converting' if is_local_pdf else 'Fetching'}: {url}")
     try:
-        article = extract_url_article(
-            url,
-            {
-                "substack_session_cookie": session_cookie,
-                "substack_connect_cookies": connect_cookies,
-            },
-        )
+        if is_local_pdf:
+            from .pdf import extract_pdf_article
+
+            article = extract_pdf_article(local_pdf.read_bytes(), local_pdf.name)
+        else:
+            article = extract_url_article(
+                url,
+                {
+                    "substack_session_cookie": session_cookie,
+                    "substack_connect_cookies": connect_cookies,
+                },
+            )
     except PipelineError as e:
         raise click.ClickException(e.user_message) from e
     except (

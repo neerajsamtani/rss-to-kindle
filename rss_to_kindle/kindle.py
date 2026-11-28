@@ -8,7 +8,7 @@ from textwrap import wrap
 from ebooklib import epub
 from PIL import Image, ImageDraw, ImageFont
 
-from .extractor import Article
+from .extractor import COVER_MAX_HEIGHT, UNKNOWN_AUTHOR, Article
 from .fetcher import MAX_IMAGE_BYTES, PublicFetchError, UnsafeURL, safe_http_get
 
 
@@ -106,6 +106,62 @@ def _generate_cover(title: str, author: str, background_image: bytes | None = No
     return buf.getvalue()
 
 
+STYLESHEET = b"""
+figcaption { text-align: center; }
+.center { text-align: center; text-indent: 0; }
+div.figure { text-align: center; margin: 1em 0; }
+div.figure img { max-width: 100%; }
+blockquote { margin: 0.5em 1.5em; }
+ul.numbered { list-style: none; padding-left: 0.5em; }
+p.footnote { font-size: 0.85em; }
+"""
+
+
+def _fit_cover(data: bytes, max_height: int = COVER_MAX_HEIGHT) -> bytes:
+    """Return a supplied cover as a JPEG no taller than Kindle covers need."""
+    try:
+        img = Image.open(BytesIO(data))
+    except Exception:
+        return data
+    if img.format == "JPEG" and img.height <= max_height:
+        # Already suitable; re-encoding would only add compression loss.
+        return data
+    img = img.convert("RGB")
+    if img.height > max_height:
+        img = img.resize((int(img.width * max_height / img.height), max_height), Image.LANCZOS)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _toc(article: Article, chapter: epub.EpubHtml) -> list:
+    """Nest section headings under their parents so Kindle's Go To menu mirrors the outline."""
+    if not article.toc:
+        return [chapter]
+    root: list = []
+    stack: list[tuple[int, list]] = [(0, root)]
+    for level, anchor, title in article.toc:
+        link = epub.Link(f"{chapter.file_name}#{anchor}", title, anchor)
+        while stack[-1][0] >= level:
+            stack.pop()
+        children: list = []
+        parent = stack[-1][1]
+        parent.append([link, children])
+        stack.append((level, children))
+
+    def finalize(items: list) -> list:
+        result = []
+        for link, children in items:
+            if children:
+                section = epub.Section(link.title, link.href)
+                result.append((section, finalize(children)))
+            else:
+                result.append(link)
+        return result
+
+    return finalize(root)
+
+
 def build_epub(article: Article) -> bytes:
     """Build an EPUB file from an article with embedded images and cover."""
     book = epub.EpubBook()
@@ -114,11 +170,14 @@ def build_epub(article: Article) -> bytes:
     book.set_language("en")
     book.add_author(article.author)
 
-    # Cover — use og:image as hero background when available
-    background = None
-    if article.cover_image_url:
-        background = _download_cover_image(article.cover_image_url)
-    cover_data = _generate_cover(article.title, article.author, background_image=background)
+    if article.cover_image:
+        cover_data = _fit_cover(article.cover_image)
+    else:
+        # Cover — use og:image as hero background when available
+        background = None
+        if article.cover_image_url:
+            background = _download_cover_image(article.cover_image_url)
+        cover_data = _generate_cover(article.title, article.author, background_image=background)
     book.set_cover("cover.jpg", cover_data)
 
     # Embed article images
@@ -137,23 +196,35 @@ def build_epub(article: Article) -> bytes:
         uid="style",
         file_name="style.css",
         media_type="text/css",
-        content=b"figcaption { text-align: center; }",
+        content=STYLESHEET,
     )
     book.add_item(style)
 
     chapter = epub.EpubHtml(title=article.title, file_name="article.xhtml", lang="en")
     chapter.add_item(style)
-    chapter.content = (
-        f"<h1>{escape(article.title)}</h1>"
-        f"<p><em>By {escape(article.author)} · {escape(article.published)}</em></p>"
-        f"{article.html_content}"
-    )
+    header = ""
+    if article.show_header:
+        byline = " · ".join(
+            part
+            for part in (
+                f"By {article.author}"
+                if article.author and article.author != UNKNOWN_AUTHOR
+                else "",
+                article.published,
+            )
+            if part
+        )
+        header = f"<h1>{escape(article.title)}</h1>"
+        if byline:
+            header += f"<p><em>{escape(byline)}</em></p>"
+    chapter.content = f"{header}{article.html_content}"
     book.add_item(chapter)
 
-    book.toc = [chapter]
+    book.toc = _toc(article, chapter)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
-    book.spine = ["nav", chapter]
+    # A long section list would otherwise be the first page; Kindle's Go To menu still has it.
+    book.spine = [("nav", "no"), chapter] if article.toc else ["nav", chapter]
 
     buf = BytesIO()
     epub.write_epub(buf, book)
