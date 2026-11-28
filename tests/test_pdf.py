@@ -1,18 +1,31 @@
 import ctypes
+import os
 import unittest
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
 import httpx
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
+from click.testing import CliRunner
 from lxml import etree
+from PIL import Image
 
 from rss_to_kindle import extractor
-from rss_to_kindle.fetcher import MAX_PDF_BYTES, FetchedPage
-from rss_to_kindle.kindle import build_epub
-from rss_to_kindle.pdf import _Line, _Page, _pdf_title, _Word, extract_pdf_article, is_pdf
+from rss_to_kindle.cli import main as cli_main
+from rss_to_kindle.extractor import COVER_MAX_HEIGHT, UNKNOWN_AUTHOR, Article
+from rss_to_kindle.fetcher import (
+    MAX_PDF_BYTES,
+    MAX_RESPONSE_BYTES,
+    FetchedPage,
+    PublicFetchError,
+    _read_body,
+    is_pdf,
+)
+from rss_to_kindle.kindle import STYLESHEET, build_epub
+from rss_to_kindle.pdf import _Line, _Page, _pdf_title, _Word, extract_pdf_article
 from rss_to_kindle.pipeline import ExtractionError, send_url_to_kindle
 
 PDF_URL = "https://papers.example.edu/reports/queue-latency.pdf"
@@ -165,7 +178,11 @@ class PdfReflowTests(unittest.TestCase):
     def test_detects_pdf_by_content_type_or_signature(self) -> None:
         self.assertTrue(is_pdf(b"", "application/pdf; charset=binary"))
         self.assertTrue(is_pdf(b"\n%PDF-1.7\n...", "application/octet-stream"))
+        self.assertTrue(is_pdf(b"\xef\xbb\xbf%PDF-1.4", ""))
         self.assertFalse(is_pdf(b"<!doctype html><html></html>", "text/html"))
+        # An HTML page that merely mentions the signature near its top is not a PDF.
+        self.assertFalse(is_pdf(b"<html><title>The %PDF-1.7 header</title>", "text/html"))
+        self.assertFalse(is_pdf(b"<p>Every file starts with %PDF-</p>", ""))
 
     def test_headings_become_sections_for_navigation(self) -> None:
         self.assertEqual(self.text_of("//h1"), ["Measuring Latency in Queues"])
@@ -353,7 +370,7 @@ class PdfPipelineTests(unittest.TestCase):
             article = extractor.extract_url_article(PDF_URL, {}, on_stage=stages.append)
 
         self.assertEqual(stages, ["fetching", "extracting"])
-        self.assertEqual(calls[0]["max_bytes"], MAX_PDF_BYTES)
+        self.assertEqual(calls[0]["pdf_max_bytes"], MAX_PDF_BYTES)
         self.assertEqual(article.title, "Measuring Latency in Queues")
         self.assertIsNotNone(article.cover_image)
 
@@ -368,6 +385,93 @@ class PdfPipelineTests(unittest.TestCase):
         ):
             send_url_to_kindle(PDF_URL, {})
         self.assertIn("PDF could not be opened", raised.exception.user_message)
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    def chunks(self, prefix: bytes, size: int):
+        yield prefix
+        remaining = size - len(prefix)
+        while remaining > 0:
+            step = min(1024 * 1024, remaining)
+            yield b"0" * step
+            remaining -= step
+
+    def test_pdf_size_limit_follows_the_response_not_the_url(self) -> None:
+        size = MAX_RESPONSE_BYTES + 1024 * 1024
+        typed = httpx.Headers({"content-type": "application/pdf", "content-length": str(size)})
+        body = _read_body(typed, self.chunks(b"%PDF-1.7", size), MAX_RESPONSE_BYTES, MAX_PDF_BYTES)
+        self.assertEqual(len(body), size)
+        # Without a PDF media type the leading signature still identifies the PDF.
+        untyped = httpx.Headers({"content-type": "application/octet-stream"})
+        body = _read_body(
+            untyped, self.chunks(b"%PDF-1.7", size), MAX_RESPONSE_BYTES, MAX_PDF_BYTES
+        )
+        self.assertEqual(len(body), size)
+
+    def test_large_html_and_oversized_pdfs_are_still_rejected(self) -> None:
+        size = MAX_RESPONSE_BYTES + 1024 * 1024
+        html = httpx.Headers({"content-type": "text/html"})
+        with self.assertRaises(PublicFetchError):
+            _read_body(html, self.chunks(b"<html>", size), MAX_RESPONSE_BYTES, MAX_PDF_BYTES)
+        with self.assertRaises(PublicFetchError):
+            _read_body(html, self.chunks(b"%PDF-1.7", size), MAX_RESPONSE_BYTES, None)
+        too_big = httpx.Headers(
+            {"content-type": "application/pdf", "content-length": str(MAX_PDF_BYTES + 1)}
+        )
+        with self.assertRaises(PublicFetchError):
+            _read_body(too_big, iter([b"%PDF-"]), MAX_RESPONSE_BYTES, MAX_PDF_BYTES)
+
+    def test_preview_of_a_local_pdf_reports_unexpected_errors_cleanly(self) -> None:
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path("paper.pdf").write_bytes(paper_pdf())
+            result = runner.invoke(cli_main, ["preview", "paper.pdf", "-o", "paper.epub"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertTrue(ZipFile("paper.epub").namelist())
+            with patch("rss_to_kindle.pdf.extract_pdf_article", side_effect=RuntimeError("boom")):
+                result = runner.invoke(cli_main, ["preview", "paper.pdf"])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("could not be prepared as a readable article", result.output)
+        self.assertNotIn("Traceback", result.output)
+        self.assertIsInstance(result.exception, SystemExit)
+
+    def test_centering_applies_to_headings_of_every_level(self) -> None:
+        self.assertRegex(STYLESHEET.decode(), r"(?m)^\.center\s*\{[^}]*text-align:\s*center")
+        self.assertNotIn(b"equation", STYLESHEET)
+
+    def test_jpeg_cover_within_the_limit_is_not_reencoded(self) -> None:
+        article = Article("Title", UNKNOWN_AUTHOR, "", "<p>Body</p>")
+        small = BytesIO()
+        # Noise, unlike a flat image, changes if it is decoded and encoded again.
+        noise = Image.frombytes("RGB", (400, 600), os.urandom(400 * 600 * 3))
+        noise.save(small, format="JPEG", quality=85)
+        article.cover_image = small.getvalue()
+        epub = ZipFile(BytesIO(build_epub(article)))
+        self.assertEqual(epub.read("EPUB/cover.jpg"), small.getvalue())
+
+        tall = BytesIO()
+        Image.new("RGB", (1000, 2400), "white").save(tall, format="PNG")
+        article.cover_image = tall.getvalue()
+        cover = Image.open(BytesIO(ZipFile(BytesIO(build_epub(article))).read("EPUB/cover.jpg")))
+        self.assertEqual((cover.format, cover.height), ("JPEG", COVER_MAX_HEIGHT))
+
+    def test_unknown_author_is_not_shown_in_the_byline(self) -> None:
+        article = Article("Title", UNKNOWN_AUTHOR, "2026-01-01", "<p>Body</p>")
+        chapter = ZipFile(BytesIO(build_epub(article))).read("EPUB/article.xhtml").decode()
+        self.assertNotIn("By ", chapter)
+        self.assertIn("2026-01-01", chapter)
+
+    def test_navigation_titles_repair_line_end_hyphenation(self) -> None:
+        items = [
+            (72, 72, "Experimental Method-", "Times-Bold", 16),
+            (72, 92, "ology for Queues", "Times-Bold", 16),
+            *body_lines(130, BODY),
+            *body_lines(180, BODY),
+        ]
+        article = extract_pdf_article(make_pdf([items]))
+        self.assertEqual(article.toc[0][2], "Experimental Methodology for Queues")
+        heading = etree.fromstring(article.html_content).xpath("string(//h1)")
+        self.assertEqual(heading, "Experimental Methodology for Queues")
 
 
 if __name__ == "__main__":

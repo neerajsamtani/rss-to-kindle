@@ -13,10 +13,10 @@ from readability.cleaners import html_cleaner
 from .fetcher import (
     MAX_IMAGE_BYTES,
     MAX_PDF_BYTES,
-    MAX_RESPONSE_BYTES,
     HTTPStatusError,
     PublicFetchError,
     UnsafeURL,
+    is_pdf,
     safe_http_get,
     substack_cookies_for_url,
 )
@@ -62,6 +62,11 @@ class SubscriptionRequiredError(RuntimeError):
 
 class EmptyArticleError(RuntimeError):
     """Readability did not find any article text or images."""
+
+
+UNKNOWN_AUTHOR = "Unknown"
+# Supplied covers are kept no taller than this, which is what Kindle covers need.
+COVER_MAX_HEIGHT = 1600
 
 
 @dataclass
@@ -298,7 +303,7 @@ def _download_images(
 
 def extract_article(
     raw_html: str,
-    author: str = "Unknown",
+    author: str = UNKNOWN_AUTHOR,
     published: str = "",
     is_substack: bool = False,
     url: str = "",
@@ -310,7 +315,7 @@ def extract_article(
         raw_html = _simplify_images(raw_html)
 
     title = (meta["og_title"] or Document(raw_html).title() or "Untitled").strip()
-    if author == "Unknown" and meta["author"]:
+    if author == UNKNOWN_AUTHOR and meta["author"]:
         author = meta["author"]
     content = _extract_content(raw_html)
     if url:
@@ -437,7 +442,7 @@ def extract_url_article(
 ) -> Article:
     """Fetch and extract a one-off URL without requiring a configured RSS feed."""
 
-    from .pdf import extract_pdf_article, is_pdf
+    from .pdf import extract_pdf_article
 
     def stage_callback(stage: str) -> None:
         if on_stage is not None:
@@ -448,12 +453,7 @@ def extract_url_article(
 
     stage_callback("fetching")
     scoped_cookies = substack_cookies_for_url(url, session_cookie, connect_cookies)
-    is_pdf_url = urlparse(url).path.lower().endswith(".pdf")
-    page = safe_http_get(
-        url,
-        cookies=scoped_cookies,
-        max_bytes=MAX_PDF_BYTES if is_pdf_url else MAX_RESPONSE_BYTES,
-    )
+    page = safe_http_get(url, cookies=scoped_cookies, pdf_max_bytes=MAX_PDF_BYTES)
     auth_cookie_sent = bool(scoped_cookies)
 
     if page.status_code < 400 and is_pdf(page.content, page.headers.get("content-type", "")):
@@ -490,7 +490,7 @@ def extract_url_article(
     try:
         article = extract_article(
             raw_html,
-            author="Unknown",
+            author=UNKNOWN_AUTHOR,
             published="",
             is_substack=looks_like_substack,
             url=page.url,

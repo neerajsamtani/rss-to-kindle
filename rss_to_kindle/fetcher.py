@@ -1,6 +1,7 @@
 import ipaddress
 import socket
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -15,6 +16,7 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 REQUEST_DEADLINE_SECONDS = 25
 USER_AGENT = "Mozilla/5.0 (compatible; rss-to-kindle/1.0)"
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+PDF_MEDIA_TYPES = {"application/pdf", "application/x-pdf"}
 
 
 class UnsafeURL(ValueError):
@@ -47,6 +49,47 @@ class FetchedPage:
         return httpx.Response(
             self.status_code, headers=decoded_headers, content=self.content, request=request
         ).text
+
+
+def is_pdf(content: bytes, content_type: str = "") -> bool:
+    """Whether a response is a PDF, by media type or by a leading %PDF- signature."""
+    if content_type.split(";", 1)[0].strip().lower() in PDF_MEDIA_TYPES:
+        return True
+    return content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"%PDF-")
+
+
+def _read_body(
+    headers: httpx.Headers,
+    chunks: Iterator[bytes],
+    max_bytes: int,
+    pdf_max_bytes: int | None,
+) -> bytes:
+    """Read a response body within its size limit.
+
+    PDFs may use the larger ``pdf_max_bytes``; whether a response is a PDF is only known
+    from its headers or first bytes, not from its URL.
+    """
+    content_type = headers.get("content-type", "")
+    limit = max_bytes
+    if pdf_max_bytes is not None and is_pdf(b"", content_type):
+        limit = max(max_bytes, pdf_max_bytes)
+
+    length = headers.get("content-length")
+    if length and length.isdigit() and int(length) > limit:
+        raise PublicFetchError("The response exceeds the allowed download size.")
+
+    body = bytearray()
+    deadline = time.monotonic() + REQUEST_DEADLINE_SECONDS
+    for chunk in chunks:
+        if time.monotonic() > deadline:
+            raise PublicFetchError("The response took too long to download.")
+        body.extend(chunk)
+        if len(body) > limit:
+            if limit == max_bytes and pdf_max_bytes and is_pdf(bytes(body[:1024]), content_type):
+                limit = max(max_bytes, pdf_max_bytes)
+            if len(body) > limit:
+                raise PublicFetchError("The response exceeds the allowed download size.")
+    return bytes(body)
 
 
 def _validated_url(url: str) -> tuple[str, str, int, list[str]]:
@@ -147,6 +190,7 @@ def _request_once(
     cookies: dict[str, str],
     headers: dict[str, str],
     max_bytes: int,
+    pdf_max_bytes: int | None = None,
 ) -> FetchedPage:
     transport = httpx.HTTPTransport(trust_env=False, retries=0)
     transport._pool._network_backend = _PinnedBackend(host, addresses)
@@ -164,24 +208,8 @@ def _request_once(
                 if response.status_code in REDIRECT_STATUSES:
                     return FetchedPage(response.status_code, response_headers, b"", page_url)
 
-                length = response_headers.get("content-length")
-                if length and length.isdigit() and int(length) > max_bytes:
-                    raise PublicFetchError("The response exceeds the allowed download size.")
-
-                body = bytearray()
-                deadline = time.monotonic() + REQUEST_DEADLINE_SECONDS
-                for chunk in response.iter_bytes():
-                    if time.monotonic() > deadline:
-                        raise PublicFetchError("The response took too long to download.")
-                    body.extend(chunk)
-                    if len(body) > max_bytes:
-                        raise PublicFetchError("The response exceeds the allowed download size.")
-                return FetchedPage(
-                    response.status_code,
-                    response_headers,
-                    bytes(body),
-                    page_url,
-                )
+                body = _read_body(response_headers, response.iter_bytes(), max_bytes, pdf_max_bytes)
+                return FetchedPage(response.status_code, response_headers, body, page_url)
     except PublicFetchError:
         raise
     except UnsafeURL:
@@ -196,6 +224,7 @@ def safe_http_get(
     cookies: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
     max_bytes: int = MAX_RESPONSE_BYTES,
+    pdf_max_bytes: int | None = None,
 ) -> FetchedPage:
     """Fetch a public HTTP(S) URL, validating and pinning every redirect target.
 
@@ -223,6 +252,7 @@ def safe_http_get(
             initial_cookies if redirect_count == 0 else {},
             safe_headers,
             max_bytes,
+            pdf_max_bytes,
         )
         location = response.headers.get("location")
         if response.status_code not in REDIRECT_STATUSES or not location:

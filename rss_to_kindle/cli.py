@@ -544,26 +544,21 @@ def preview(url, output):
     from .pipeline import PipelineError, extract_url_article
 
     local_pdf = Path(url)
-    if local_pdf.suffix.lower() == ".pdf" and local_pdf.is_file():
-        from .pdf import extract_pdf_article
-
-        click.echo(f"Converting: {local_pdf}")
-        try:
-            article = extract_pdf_article(local_pdf.read_bytes(), local_pdf.name)
-        except EmptyArticleError as e:
-            raise click.ClickException(str(e)) from e
-        _write_preview(article, output)
-        return
-
-    click.echo(f"Fetching: {url}")
+    is_local_pdf = local_pdf.suffix.lower() == ".pdf" and local_pdf.is_file()
+    click.echo(f"{'Converting' if is_local_pdf else 'Fetching'}: {url}")
     try:
-        article = extract_url_article(
-            url,
-            {
-                "substack_session_cookie": session_cookie,
-                "substack_connect_cookies": connect_cookies,
-            },
-        )
+        if is_local_pdf:
+            from .pdf import extract_pdf_article
+
+            article = extract_pdf_article(local_pdf.read_bytes(), local_pdf.name)
+        else:
+            article = extract_url_article(
+                url,
+                {
+                    "substack_session_cookie": session_cookie,
+                    "substack_connect_cookies": connect_cookies,
+                },
+            )
     except PipelineError as e:
         raise click.ClickException(e.user_message) from e
     except (
@@ -578,10 +573,6 @@ def preview(url, output):
     except Exception as e:
         raise click.ClickException("The page could not be prepared as a readable article.") from e
 
-    _write_preview(article, output)
-
-
-def _write_preview(article, output: str | None) -> None:
     epub_data = build_epub(article)
 
     if output is None:

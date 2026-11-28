@@ -14,7 +14,7 @@ import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
-from html import escape
+from html import escape, unescape
 from io import BytesIO
 from urllib.parse import unquote, urlsplit
 
@@ -22,10 +22,9 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from PIL import Image, ImageDraw
 
-from .extractor import Article, EmptyArticleError
+from .extractor import COVER_MAX_HEIGHT, UNKNOWN_AUTHOR, Article, EmptyArticleError
 
 MAX_PDF_PAGES = 400
-COVER_HEIGHT = 1600
 FIGURE_SCALE = 150 / 72
 FIGURE_MAX_WIDTH = 1200
 DETECT_CELL = 6  # points per grid cell when searching for figure ink
@@ -380,6 +379,17 @@ def _group_lines(words: list[_Word], page_index: int) -> list[_Line]:
             host.extend(line)
         else:
             merged.append(line)
+
+    # A wrap hyphen can only end a line, after a letter. Some PDFs put the marker after
+    # nearly every word; where it shows up mid-line it means nothing anywhere nearby.
+    for words_in_line in merged:
+        words_in_line.sort(key=lambda w: w.x0)
+    misplaced = sum(1 for line in merged for w in line[:-1] if w.text.endswith(SOFT_HYPHEN))
+    for words_in_line in merged:
+        for word in words_in_line:
+            stem = word.text.removesuffix(SOFT_HYPHEN)
+            if stem != word.text and (misplaced >= 3 or not stem[-1:].isalpha()):
+                word.text = stem
 
     result = []
     for words_in_line in merged:
@@ -804,6 +814,11 @@ def _xy_cut(
     return result
 
 
+def _wide_gaps(line: _Line, em: float) -> int:
+    """Gaps wider than ordinary word spacing, as between table columns."""
+    return sum(1 for a, b in zip(line.words, line.words[1:], strict=False) if b.x0 - a.x1 > 2 * em)
+
+
 def _is_nonprose(line: _Line, em: float) -> bool:
     """Lines of equations, tables, or code, which read better as an image of the page."""
     if line.figure is not None or not line.words:
@@ -815,10 +830,7 @@ def _is_nonprose(line: _Line, em: float) -> bool:
     )
     if total and mathy / total > 0.25:
         return True
-    wide_gaps = sum(
-        1 for a, b in zip(line.words, line.words[1:], strict=False) if b.x0 - a.x1 > 2 * em
-    )
-    if wide_gaps >= 2:
+    if _wide_gaps(line, em) >= 2:
         return True
     words = [w for w in line.words if w.script is None]
     # Numbers and citations are neutral in prose, but rows made mostly of them are data.
@@ -857,15 +869,12 @@ def _crop_nonprose(
     """Replace runs of equation, table, or code lines with an image of that region."""
     flags = [_is_nonprose(line, em) or _is_display_math(line, *bounds, em) for line in lines]
 
-    def tabular(line: _Line) -> bool:
-        return any(b.x0 - a.x1 > 2 * em for a, b in zip(line.words, line.words[1:], strict=False))
-
     # Header and footer rows of a table have column gaps but read like words.
     changed = True
     while changed:
         changed = False
         for i, line in enumerate(lines):
-            if flags[i] or not tabular(line):
+            if flags[i] or not _wide_gaps(line, em):
                 continue
             for j in (i - 1, i + 1):
                 if 0 <= j < len(lines) and flags[j]:
@@ -887,7 +896,10 @@ def _crop_nonprose(
             result
             and result[-1].figure is None
             and run[0].top - result[-1].bottom < 1.2 * em
-            and ((len(result[-1].words) <= 3 and len(result[-1].text) <= 12) or tabular(result[-1]))
+            and (
+                (len(result[-1].words) <= 3 and len(result[-1].text) <= 12)
+                or _wide_gaps(result[-1], em)
+            )
         ):
             run.insert(0, result.pop())
         while index < len(lines):
@@ -904,7 +916,7 @@ def _crop_nonprose(
             any(w.math for w in line.words) or any(ch in MATH_CHARS for ch in line.text)
             for line in run
         )
-        if len(run) == 1 and not strong and not _is_nonprose_strongly(run[0], em):
+        if len(run) == 1 and not strong and _wide_gaps(run[0], em) < 2:
             result.extend(run)
             continue
         pad = 0.3 * em
@@ -923,11 +935,6 @@ def _crop_nonprose(
         figure = _Line(page.index, [], x0, x1, top, bottom, figure=name)
         result.append(figure)
     return result
-
-
-def _is_nonprose_strongly(line: _Line, em: float) -> bool:
-    gaps = sum(1 for a, b in zip(line.words, line.words[1:], strict=False) if b.x0 - a.x1 > 2 * em)
-    return gaps >= 2
 
 
 def _attach_figure_widths(lines: list[_Line], x_lo: float, x_hi: float) -> None:
@@ -1417,8 +1424,11 @@ def _render_runs(
             parts.append("</strong>")
             bold_open = False
 
-    for text, italic, bold, separator in tokens:
-        text = text.replace(SOFT_HYPHEN, "" if separator != "\n" else "-")
+    for index, (text, italic, bold, separator) in enumerate(tokens):
+        # A wrap hyphen that was not joined to a continuation (end of the block, or a kept
+        # line break) is still visible on the page.
+        visible = index == len(tokens) - 1 or tokens[index + 1][3] == "\n"
+        text = text.replace(SOFT_HYPHEN, "-" if visible else "")
         if separator == "\n":
             close()
             parts.append("<br/>")
@@ -1506,18 +1516,11 @@ def _pdf_author(metadata: dict, pages: list[_Page]) -> str:
     shown = _first_pages_words(pages)
     if names and any(name in shown for name in names):
         return author
-    return "Unknown"
+    return UNKNOWN_AUTHOR
 
 
 def _image_name(data: bytes, ext: str) -> str:
     return f"pdf-{hashlib.md5(data).hexdigest()}.{ext}"
-
-
-def is_pdf(content: bytes, content_type: str = "") -> bool:
-    """Return whether a downloaded response is a PDF document."""
-    if content_type.split(";", 1)[0].strip().lower() in ("application/pdf", "application/x-pdf"):
-        return True
-    return b"%PDF-" in content[:1024]
 
 
 def extract_pdf_article(data: bytes, url: str = "") -> Article:
@@ -1662,8 +1665,10 @@ def _extract(document, url: str) -> Article:
             )
         elif block.kind == "heading":
             anchor = f"section-{len(toc) + 1}"
-            toc.append((block.level, anchor, re.sub(r"\s+", " ", block.text).strip()))
             inner = _render_runs(block.lines, hyphenated, allow_bold=False)
+            # Use the rendered text so the menu shows repaired hyphenation, like the heading.
+            title = unescape(re.sub(r"<[^>]+>", "", re.sub(r"</?su[bp]>", " ", inner)))
+            toc.append((block.level, anchor, re.sub(r"\s+", " ", title).strip()))
             centered = _is_centered(block.lines[0], body_size)
             css = ' class="center"' if centered else ""
             html_parts.append(f'<h{block.level} id="{anchor}"{css}>{inner}</h{block.level}>')
@@ -1701,7 +1706,7 @@ def _extract(document, url: str) -> Article:
 
     metadata = {key: _xml_safe(str(value)) for key, value in document.get_metadata_dict().items()}
     cover = BytesIO()
-    first_page = renderer.page(0, COVER_HEIGHT / pages[0].height)
+    first_page = renderer.page(0, COVER_MAX_HEIGHT / pages[0].height)
     first_page.save(cover, format="JPEG", quality=85)
 
     return Article(
