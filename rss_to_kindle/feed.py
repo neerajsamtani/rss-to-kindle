@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 import feedparser
 from feedparser.datetimes import _parse_date
 
+from .extractor import UNKNOWN_AUTHOR
+
 
 @dataclass
 class FeedArticle:
@@ -37,7 +39,7 @@ def fetch_feed(feed_url: str) -> list[FeedArticle]:
                 title=entry.get("title", "Untitled"),
                 url=entry.get("link", ""),
                 published=published,
-                author=entry.get("author", "Unknown"),
+                author=entry.get("author", UNKNOWN_AUTHOR),
                 is_substack=is_substack,
             )
         )

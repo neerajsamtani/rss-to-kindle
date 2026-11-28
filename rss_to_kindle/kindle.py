@@ -8,7 +8,7 @@ from textwrap import wrap
 from ebooklib import epub
 from PIL import Image, ImageDraw, ImageFont
 
-from .extractor import Article
+from .extractor import COVER_MAX_HEIGHT, UNKNOWN_AUTHOR, Article
 from .fetcher import MAX_IMAGE_BYTES, PublicFetchError, UnsafeURL, safe_http_get
 
 
@@ -108,23 +108,25 @@ def _generate_cover(title: str, author: str, background_image: bytes | None = No
 
 STYLESHEET = b"""
 figcaption { text-align: center; }
-p.center { text-align: center; text-indent: 0; }
-h1.center, h2.center { text-align: center; }
-div.figure, div.equation { text-align: center; margin: 1em 0; }
+.center { text-align: center; text-indent: 0; }
+div.figure { text-align: center; margin: 1em 0; }
 div.figure img { max-width: 100%; }
-div.equation img { max-width: 100%; }
 blockquote { margin: 0.5em 1.5em; }
 ul.numbered { list-style: none; padding-left: 0.5em; }
 p.footnote { font-size: 0.85em; }
 """
 
 
-def _fit_cover(data: bytes, max_height: int = 1600) -> bytes:
-    """Re-encode a supplied cover as a JPEG no taller than Kindle covers need."""
+def _fit_cover(data: bytes, max_height: int = COVER_MAX_HEIGHT) -> bytes:
+    """Return a supplied cover as a JPEG no taller than Kindle covers need."""
     try:
-        img = Image.open(BytesIO(data)).convert("RGB")
+        img = Image.open(BytesIO(data))
     except Exception:
         return data
+    if img.format == "JPEG" and img.height <= max_height:
+        # Already suitable; re-encoding would only add compression loss.
+        return data
+    img = img.convert("RGB")
     if img.height > max_height:
         img = img.resize((int(img.width * max_height / img.height), max_height), Image.LANCZOS)
     buf = BytesIO()
@@ -205,7 +207,9 @@ def build_epub(article: Article) -> bytes:
         byline = " · ".join(
             part
             for part in (
-                f"By {article.author}" if article.author and article.author != "Unknown" else "",
+                f"By {article.author}"
+                if article.author and article.author != UNKNOWN_AUTHOR
+                else "",
                 article.published,
             )
             if part
