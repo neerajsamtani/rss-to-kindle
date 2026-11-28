@@ -42,7 +42,20 @@ uv run rss-to-kindle --help
 ```
 
 Already sent article URLs are recorded in `~/.rss-to-kindle/sent.json` to avoid sending them
-again. `uv run rss-to-kindle preview <url>` builds an EPUB locally without sending it.
+again. `uv run rss-to-kindle preview <url>` builds an EPUB locally without sending it; the
+argument can also be a local PDF file.
+
+### PDFs
+
+A URL that serves a PDF (a paper, report, or slide deck) is converted to a reflowable EPUB
+instead of being sent as fixed pages. The page is segmented into columns, so single-column,
+two-column, and mixed layouts read in order. Paragraphs, headings, lists, quotations, italics,
+sub- and superscripts, and footnotes are rebuilt from the text layer, including the OCR layer of
+scanned documents. Figures, equations, tables, and code are cropped from the page as images so
+they look as they do in the PDF. Page numbers, running headers, and sideways margin stamps are
+dropped, headings become the Kindle table of contents, and the first page is the cover. Pages
+without a usable text layer, such as scans without OCR, are included as page images.
+Password-protected PDFs and documents over 400 pages are not converted.
 
 ## GitHub Actions
 
