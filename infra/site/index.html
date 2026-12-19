@@ -98,13 +98,12 @@
           <hr>
           <details>
             <summary>Substack access</summary>
-            <p class="form-hint" id="cookie-status"></p>
-            <label>Session cookie<input id="session-cookie" type="password" autocomplete="new-password" placeholder="substack.sid value"></label>
-            <label>Session expiry (optional, UTC)<input id="session-expiry" type="date"></label>
-            <label>Publication cookies<textarea id="connections" rows="2" autocomplete="off" spellcheck="false" placeholder='{"publication.example.com":"connect.sid value"}'></textarea></label>
-            <p class="form-hint">Leave blank to keep saved cookies. A new publication list replaces the old one. Only use your own credentials.</p>
-            <div id="publication-expiries"></div>
-            <p class="form-hint">Cookie values don’t include expiration dates. Enter dates from your browser to get warnings starting 14 days before expiry.</p>
+            <p class="form-hint">Paste the JSON below each heading from <code>substack-login --print</code>. Domains and expiry dates are imported automatically.</p>
+            <label>Session cookie<input id="session-cookie" type="password" autocomplete="new-password" placeholder="SUBSTACK_SESSION_COOKIE"></label>
+            <label>Publication cookies<input id="connections" type="password" autocomplete="new-password" placeholder="SUBSTACK_CONNECT_COOKIES"></label>
+            <p class="form-hint">Leave a field blank to keep it. A new publication list replaces the saved list. Treat cookies like passwords.</p>
+            <p class="form-hint" id="cookie-status" aria-live="polite"></p>
+            <p class="form-hint">Dates are in UTC. Warnings start 14 days before a known expiry.</p>
             <label class="toggle"><input type="checkbox" id="notify"> Email reminders to my signed-in address using my Gmail app password</label>
             <label class="toggle"><input id="clear-cookies" type="checkbox"> Remove all Substack cookies</label>
           </details>

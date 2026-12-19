@@ -134,7 +134,7 @@ test("Library filters combine downloads, pending work and errors", async () => {
 const tabs = {
   "/jobs": {jobs: [{id:"book", status:"ready"}], mode:"preview"},
   "/feeds": {feeds: [{id:"feed", url:"https://news.example/feed", enabled:true}]},
-  "/settings": {expiries:{}, connected:[], delivery:"preview", sender_email:"me@example.org"}
+  "/settings": {expiries:{}, connected:[], delivery:"preview", kindle_email:"", sender_email:"me@example.org"}
 };
 
 test("login warms other tabs and repeated navigation needs no requests", async () => {
@@ -201,4 +201,67 @@ test("a new job stays visible through index lag and is replaced once indexed", a
   await vm.runInContext("refresh()", app.context);
   assert.equal(vm.runInContext("items.length", app.context), 2);
   assert.equal(vm.runInContext("items[0].status", app.context), "ready");
+});
+
+test("CLI cookie JSON previews domains and sends raw values with UTC expiry dates", async () => {
+  let saved;
+  const app = await load("Google", "", options => {
+    if (options.method === "PATCH") saved = JSON.parse(options.body);
+    return {...tabs["/settings"], connected:["old.example"], expiries:{"old.example":"2025-05-01"}};
+  });
+  await vm.runInContext('switchTo("settings")', app.context);
+  const get = app.getElementById;
+  get("session-cookie").value = JSON.stringify({value:"synthetic%2Bsession", expires:1893456000});
+  get("connections").value = JSON.stringify({
+    "daily.example": {value:"synthetic%3Apublication", expires:946684799},
+    "weekly.example": {value:"synthetic-weekly"}
+  });
+  get("connections").input();
+  const preview = get("cookie-status").textContent;
+  assert.match(preview, /2030-01-01/);
+  assert.match(preview, /daily.example · expired 1999-12-31/);
+  assert.match(preview, /weekly.example · expiry unknown/);
+  assert.doesNotMatch(preview, /synthetic|old.example/);
+  await get("profile").submit({preventDefault() {}});
+  assert.equal(saved.substack_session_cookie, "synthetic%2Bsession");
+  assert.deepEqual(saved.substack_connect_cookies, {
+    "daily.example":"synthetic%3Apublication", "weekly.example":"synthetic-weekly"
+  });
+  assert.deepEqual(saved.expiries, {
+    session:"2030-01-01", "daily.example":"1999-12-31", "weekly.example":""
+  });
+});
+
+test("invalid cookie imports stay local and errors never echo values", async () => {
+  const app = await load("Google", "", () => tabs["/settings"]);
+  await vm.runInContext('switchTo("settings")', app.context);
+  const get = app.getElementById;
+  for (const [session, publications] of [
+    ['{"value":"synthetic"', ""],
+    ['{"value":"synthetic","expires":1893456000000}', ""],
+    ["", '{"value":"synthetic"}'],
+    ["", '{"daily.example":{"value":false}}'],
+    ["", '[]']
+  ]) {
+    get("session-cookie").value = session;
+    get("connections").value = publications;
+    await get("profile").submit({preventDefault() {}});
+    assert.ok(get("saved").textContent);
+    assert.doesNotMatch(get("saved").textContent, /synthetic/);
+  }
+  assert.deepEqual(app.calls, ["config.json", "/settings"]);
+});
+
+test("blank inputs retain saved dates and replacement cookies clear obsolete dates", async () => {
+  const expiries = {session:"2030-01-01", "daily.example":"2029-01-01"};
+  const app = await load("Google", "", () => ({
+    ...tabs["/settings"], cookies:true, connected:["daily.example"], expiries
+  }));
+  await vm.runInContext('switchTo("settings")', app.context);
+  const changes = () => JSON.parse(vm.runInContext("JSON.stringify(cookieChanges())", app.context));
+  assert.deepEqual(changes(), {expiries});
+  app.getElementById("session-cookie").value = '{"value":"replacement"}';
+  assert.deepEqual(changes().expiries, {...expiries, session:""});
+  app.getElementById("clear-cookies").checked = true;
+  assert.deepEqual(changes(), {substack_session_cookie:"", substack_connect_cookies:{}, expiries:{}});
 });

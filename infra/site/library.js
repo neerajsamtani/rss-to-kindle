@@ -209,37 +209,77 @@ function showReaders(emails) {
 function showWarnings(warnings = []) {
   $("expiry-warning").hidden = !warnings.length;
   $("expiry-warning").textContent = warnings.length ?
-    warnings.join(" ") + " Update dates and cookies in Settings → Substack access." : "";
+    warnings.join(" ") + " Refresh cookies in Settings → Substack access." : "";
 }
 
-function publicationDates(domains, dates) {
-  $("publication-expiries").replaceChildren(...domains.map(domain => {
-    const label = node("label", domain + " expiry (optional, UTC)", "");
-    const input = document.createElement("input");
-    input.type = "date";
-    input.dataset.domain = domain;
-    input.value = dates[domain] || "";
-    label.append(input);
-    return label;
-  }));
+function parseExport(text, label) {
+  try { return JSON.parse(text); }
+  catch { throw Error("Paste only the JSON object under " + label + "."); }
 }
 
-function expiryDates() {
-  const dates = {session: $("session-expiry").value};
-  for (const input of document.querySelectorAll("#publication-expiries input"))
-    dates[input.dataset.domain] = input.value;
-  return dates;
-}
-
-$("connections").addEventListener("input", () => {
-  const text = $("connections").value.trim();
-  let domains = profile.connected;
-  if (text) {
-    try { domains = Object.keys(JSON.parse(text)); }
-    catch { return; }
+function cookieEntry(entry) {
+  if (typeof entry === "string") entry = {value: entry};
+  if (!entry || typeof entry.value !== "string" || !/^[!-~]+$/.test(entry.value))
+    throw Error("Each cookie needs a non-empty, single-line value.");
+  let date = "";
+  if (entry.expires != null) {
+    if (!Number.isSafeInteger(entry.expires) || entry.expires < 0 || entry.expires > 253402300799)
+      throw Error("Cookie expiry must be a Unix timestamp in seconds.");
+    date = new Date(entry.expires * 1000).toISOString().slice(0, 10);
   }
-  publicationDates(domains, {...profile.expiries, ...expiryDates()});
-});
+  return {value: entry.value, date};
+}
+
+function cookieChanges() {
+  if ($("clear-cookies").checked)
+    return {substack_session_cookie: "", substack_connect_cookies: {}, expiries: {}};
+  const session = $("session-cookie").value.trim();
+  const publications = $("connections").value.trim();
+  const changes = {expiries: {...profile.expiries}};
+  if (session) {
+    const entry = cookieEntry(['{', '[', '"'].includes(session[0]) ?
+      parseExport(session, "SUBSTACK_SESSION_COOKIE") : session);
+    changes.substack_session_cookie = entry.value;
+    changes.expiries.session = entry.date;
+  }
+  if (publications) {
+    const entries = parseExport(publications, "SUBSTACK_CONNECT_COOKIES");
+    if (!entries || typeof entries !== "object" || Array.isArray(entries))
+      throw Error("Paste the publication JSON object from SUBSTACK_CONNECT_COOKIES.");
+    changes.substack_connect_cookies = {};
+    for (const domain of profile.connected) delete changes.expiries[domain];
+    for (const [domain, raw] of Object.entries(entries)) {
+      if (!/^[a-z0-9.-]+\.[a-z]+$/.test(domain))
+        throw Error("Each publication cookie needs a domain. Check the JSON block.");
+      const entry = cookieEntry(raw);
+      changes.substack_connect_cookies[domain] = entry.value;
+      changes.expiries[domain] = entry.date;
+    }
+  }
+  return changes;
+}
+
+function previewCookies() {
+  const status = $("cookie-status");
+  try {
+    const changes = cookieChanges();
+    const domains = changes.substack_connect_cookies ?
+      Object.keys(changes.substack_connect_cookies) : profile.connected;
+    const today = new Date().toISOString().slice(0, 10);
+    const lines = [];
+    function describe(label, date) {
+      const expiry = !date ? "expiry unknown" : (date < today ? "expired " : "expires ") + date;
+      lines.push(label + " · " + expiry);
+    }
+    if (changes.substack_session_cookie ?? profile.cookies)
+      describe("Substack", changes.expiries.session);
+    for (const domain of domains) describe(domain, changes.expiries[domain]);
+    status.textContent = lines.join("\n") || "No cookies configured.";
+  } catch (error) { status.textContent = error.message; }
+}
+
+for (const id of ["session-cookie", "connections", "clear-cookies"])
+  $(id).addEventListener("input", previewCookies);
 
 function showSettings(info) {
   profile = info;
@@ -253,10 +293,7 @@ function showSettings(info) {
   $("delivery").checked = info.delivery !== "preview";
   $("automatic").checked = info.scheduled;
   $("notify").checked = info.notify;
-  $("session-expiry").value = info.expiries.session || "";
-  publicationDates(info.connected, info.expiries);
-  $("cookie-status").textContent = (info.cookies ? "Session saved." : "No session saved.") +
-    (info.connected.length ? " Connected sites · " + info.connected.join(", ") : "");
+  previewCookies();
   $("saved").textContent = "";
   $("invite-result").textContent = "";
   showReaders(info.invitations);
@@ -268,21 +305,11 @@ action($("profile"), async () => {
     const data = {
       revision: profile.revision, kindle_email: $("kindle").value.trim(),
       sender_email: $("sender").value.trim(), notify: $("notify").checked,
-      scheduled: $("automatic").checked, expiries: expiryDates()
+      scheduled: $("automatic").checked, ...cookieChanges()
     };
     data.delivery = $("delivery").checked ? "smtp" : "preview";
     if ($("password").value) data.sender_password = $("password").value;
     if ($("clear-password").checked) data.sender_password = "";
-    if ($("clear-cookies").checked) {
-      data.substack_session_cookie = "";
-      data.substack_connect_cookies = {};
-    } else {
-      if ($("session-cookie").value) data.substack_session_cookie = $("session-cookie").value;
-      if ($("connections").value.trim()) {
-        try { data.substack_connect_cookies = JSON.parse($("connections").value); }
-        catch { throw Error("Enter publication cookies as a JSON object."); }
-      }
-    }
     const info = await api("/settings", "PATCH", data);
     editing = false;
     remember("settings", info);

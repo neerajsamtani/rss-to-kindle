@@ -82,6 +82,7 @@ input::file-selector-button { padding: 8px; background: var(--paper); border: 1p
 #invited { list-style: none; padding: 0; }
 #invited li { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #invited button { width: auto; color: var(--red); }
+#cookie-status { white-space: pre-line; }
 #reader, #cookie-status { overflow-wrap: anywhere; }
 @media (max-width: 620px) {
   #preferences .fields { grid-template-columns: 1fr; }

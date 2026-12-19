@@ -96,16 +96,19 @@ npx --yes aws-cdk@2.1151.0 synth --quiet
    job per URL in download mode and one in delivery mode. Enabling delivery can send
    recent entries you previously downloaded. The separate GitHub polling workflow has
    its own history, so overlapping subscriptions can send duplicates.
-3. In **Settings → Substack access**, enter a session value and optionally a JSON
-   object mapping custom publication domains to connect cookie values. Blank fields
-   keep existing credentials. A new publication object replaces the saved list.
-   Keep all credentials combined under 4 KiB. Only the API and worker read the
+3. Run `uv run rss-to-kindle substack-login --from-browser chrome --print` locally.
+   In **Settings → Substack access**, paste the JSON under `SUBSTACK_SESSION_COOKIE`
+   into **Session cookie** and the JSON under `SUBSTACK_CONNECT_COOKIES` into
+   **Publication cookies**. Review the detected domains and UTC dates, then save.
+   The CLI can include previously saved publication cookies. Check for expired entries.
+   Leave a field blank to keep it. A new publication list replaces the saved list.
+   Keep credentials private and under 4 KiB combined. Only the API and worker read the
    per-reader SecureString. Old versions can remain in Parameter Store history.
-4. Enter optional UTC expiry dates from your browser. Warnings start 14 days ahead
-   and continue after expiry. Opt into email reminders to receive a summary at your
+4. Warnings start 14 days before a known expiry and continue after expiry.
+   Opt into email reminders to receive a summary at your
    signed-in address through your configured Gmail account, at most once per 24 hours.
    This works independently of both automatic feeds and Kindle delivery. Renew the
-   cookies and update their dates, or remove them to clear reminders.
+   cookies by pasting fresh JSON, or remove them to clear reminders.
 
 **Sent** means Gmail accepted the message. For an uncertain send, check the device
 before retrying. Saving settings may require resubmitting queued work.
