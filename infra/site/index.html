@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#235b4d">
+  <title>RSS to Kindle</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="library.css">
+  <script type="module" src="library.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-mark" aria-hidden="true">rk</div>
+    <h1>RSS to Kindle</h1>
+    <button class="quiet" id="account" hidden>Sign out</button>
+  </header>
+  <main>
+    <section id="welcome" aria-labelledby="welcome-title">
+      <div>
+        <p class="eyebrow">Personal library</p>
+        <h2 id="welcome-title">Save a little reading for later.</h2>
+        <p>Collect articles, convert PDFs and catch up on your feeds in one quiet place.</p>
+        <button id="enter" disabled>
+          <svg id="google" hidden width="20" height="20" viewBox="0 0 18 18" aria-hidden="true">
+            <path fill="#4285F4" d="M17.64 9.205c0-.638-.057-1.252-.164-1.841H9v3.482h4.844a4.14 4.14 0 0 1-1.797 2.716v2.259h2.909c1.702-1.567 2.684-3.875 2.684-6.616Z"/>
+            <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.91-2.258c-.805.54-1.835.859-3.046.859-2.344 0-4.328-1.583-5.036-3.711H.957v2.332A9 9 0 0 0 9 18Z"/>
+            <path fill="#FBBC05" d="M3.964 10.71a5.41 5.41 0 0 1 0-3.42V4.958H.957a9 9 0 0 0 0 8.084Z"/>
+            <path fill="#EA4335" d="M9 3.579c1.321 0 2.508.454 3.441 1.346l2.582-2.581C13.463.892 11.426 0 9 0a9 9 0 0 0-8.043 4.958L3.964 7.29C4.672 5.162 6.656 3.579 9 3.579Z"/>
+          </svg>
+          <span id="enter-label">Sign in</span>
+        </button>
+      </div>
+      <svg class="book" viewBox="0 0 320 300" fill="none" aria-hidden="true">
+        <circle cx="160" cy="150" r="136" fill="#e1e9df"/>
+        <circle cx="194" cy="96" r="39" fill="#e6b574"/>
+        <g stroke="#235b4d" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+          <path fill="#235b4d" d="M43 117Q105 108 160 145Q210 109 277 117V233Q212 221 160 247Q110 221 43 233Z"/>
+          <path fill="#fffefa" d="M52 104Q110 99 160 137Q210 99 268 104V219Q212 213 160 239Q108 213 52 219Z"/>
+          <path fill="#fffefa" d="M64 88Q120 93 160 137Q204 93 256 88V207Q210 208 160 239Q110 208 64 207Z"/>
+          <path d="M160 137V238M83 122Q113 130 139 151M83 142Q113 150 139 171M83 162Q113 170 128 183M181 151Q207 130 237 122M181 171Q207 150 237 142M181 191Q197 178 219 169" stroke-width="2"/>
+          <path d="M195 111V174L207 159L219 164V99Z" fill="#ce714d" stroke="none"/>
+          <path d="M101 46V70M89 58H113M136 77V91M129 84H143"/>
+        </g>
+      </svg>
+    </section>
+    <section class="intro" id="intro" hidden>
+      <p class="eyebrow" id="mode">Personal library</p>
+      <h2>Save a little reading for later.</h2>
+      <p id="description">Sign in to collect articles, convert PDFs and manage your feeds.</p>
+    </section>
+    <p class="testing-note" id="expiry-warning" role="status" hidden></p>
+    <p role="status" id="notice" hidden></p>
+    <div id="workspace" hidden>
+      <section id="composer" class="submit-card">
+        <form id="submit">
+          <label for="link">Article or PDF link</label>
+          <div class="input-row">
+            <input type="url" required id="link" placeholder="https://example.com/article" maxlength="4096">
+            <button id="send">Create EPUB</button>
+          </div>
+        </form>
+        <label for="file" class="upload">Or choose a PDF up to 50 MiB</label>
+        <input type="file" accept="application/pdf,.pdf" id="file">
+        <button class="quiet" id="upload" disabled>Upload PDF</button>
+      </section>
+      <nav aria-label="Library sections">
+        <button id="library" aria-pressed="true">Library</button>
+        <button id="feeds" aria-pressed="false">Feeds</button>
+        <button id="settings" aria-pressed="false">Settings</button>
+      </nav>
+      <label id="filter-label">Show
+        <select id="filter">
+          <option value="all">All requests</option>
+          <option value="available">Available downloads</option>
+          <option value="processing">Processing</option>
+          <option value="problems">Needs attention</option>
+        </select>
+      </label>
+      <section id="preferences" hidden>
+        <p class="eyebrow" id="reader"></p>
+        <form id="profile" class="submit-card">
+          <h2>Kindle delivery</h2>
+          <p class="form-hint">Your EPUBs stay available for download for 30 days. To email them too, add your sender to Amazon’s Approved Personal Document E-mail List.</p>
+          <label class="toggle"><input type="checkbox" id="delivery"> Send new books to my Kindle</label>
+          <div class="fields">
+            <label>Kindle address<input type="email" id="kindle" placeholder="reader@kindle.com"></label>
+            <label>Gmail address<input type="email" id="sender" placeholder="you@gmail.com" autocomplete="off"></label>
+            <label>Gmail app password<input id="password" type="password" autocomplete="new-password" placeholder="App password"></label>
+          </div>
+          <p class="form-hint">Use a <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Gmail app password</a>. Changing your sender address requires a new one.</p>
+          <label class="toggle" id="forget-mail"><input id="clear-password" type="checkbox"> Remove saved app password</label>
+          <hr>
+          <h2>Feed monitoring</h2>
+          <label class="toggle"><input type="checkbox" id="automatic"> Check my active feeds every six hours</label>
+          <p class="form-hint">Checks include the last three days and undated posts. Your first delivery can send several books.</p>
+          <hr>
+          <details>
+            <summary>Substack access</summary>
+            <p class="form-hint">Paste the JSON below each heading from <code>substack-login --print</code>. Domains and expiry dates are imported automatically.</p>
+            <label>Session cookie<input id="session-cookie" type="password" autocomplete="new-password" placeholder="SUBSTACK_SESSION_COOKIE"></label>
+            <label>Publication cookies<input id="connections" type="password" autocomplete="new-password" placeholder="SUBSTACK_CONNECT_COOKIES"></label>
+            <p class="form-hint">Leave a field blank to keep it. A new publication list replaces the saved list. Treat cookies like passwords.</p>
+            <p class="form-hint" id="cookie-status" aria-live="polite"></p>
+            <p class="form-hint">Dates are in UTC. Warnings start 14 days before a known expiry.</p>
+            <label class="toggle"><input type="checkbox" id="notify"> Email reminders to my signed-in address using my Gmail app password</label>
+            <label class="toggle"><input id="clear-cookies" type="checkbox"> Remove all Substack cookies</label>
+          </details>
+          <hr>
+          <button>Save settings</button>
+          <p id="saved" role="status"></p>
+        </form>
+        <section id="members" class="submit-card" hidden>
+          <h2>Invite readers</h2>
+          <p class="form-hint">Add a Google address, then share the app link yourself. Each reader gets a private library. Removing access stops future checks and sign-ins.</p>
+          <p class="testing-note"><strong>Google OAuth testing</strong> &middot; While the app is in testing mode, also add each reader’s Google email under <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">Google Auth Platform → Audience → Test users</a> before sharing the link.</p>
+          <form id="invite-form">
+            <label for="invite-email">Google email</label>
+            <div class="input-row"><input type="email" id="invite-email" required placeholder="friend@gmail.com"><button>Add reader</button></div>
+          </form>
+          <button class="quiet" id="copy-link">Copy app link</button>
+          <ul id="invited"></ul>
+          <p id="invite-result" role="status"></p>
+        </section>
+      </section>
+      <form id="subscribe" hidden>
+        <label for="feed">RSS or Atom feed URL</label>
+        <div class="input-row">
+          <input type="url" required id="feed" placeholder="https://example.com/feed" maxlength="4096">
+          <button>Add feed</button>
+        </div>
+        <p class="form-hint" id="schedule"></p>
+      </form>
+      <ul class="job-list" id="rows"></ul>
+      <button id="more" class="quiet" hidden>Load older requests ↓</button>
+    </div>
+  </main>
+</body>
+</html>

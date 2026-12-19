@@ -10,21 +10,19 @@ Requires Python 3.12+. Install dependencies with `uv sync`.
 uv run rss-to-kindle fetch
 uv run rss-to-kindle fetch --latest
 uv run rss-to-kindle fetch --days 7
-uv run rss-to-kindle poll
-uv run rss-to-kindle init
-uv run rss-to-kindle list
-uv run rss-to-kindle add <url>
-uv run rss-to-kindle remove <url>
-uv run rss-to-kindle history
+uv run rss-to-kindle substack-login --from-browser chrome
 uv run rss-to-kindle preview <url>
 uv run rss-to-kindle preview paper.pdf
 ```
 
 For a local web service, bind Gunicorn to `127.0.0.1`, use one worker, and configure
 `WEB_OWNER_LOGIN`. The web app trusts `Tailscale-User-Login` only when it comes from a trusted
-private proxy. Docker deployment instructions are in [deploy/README.md](deploy/README.md);
-Railway instructions, with Tailscale Serve inside the container, are in
-[deploy/railway.md](deploy/railway.md).
+private proxy. Docker deployment instructions are in [deploy/README.md](deploy/README.md).
+
+The optional AWS deployment uses the CDK stack in `infra/app.py`, the static client in
+`infra/site/` and handlers in `rss_to_kindle/cloud/`. See [deploy/aws.md](deploy/aws.md)
+for deployment and smoke testing. Run the additional suite with
+`uv run --group aws python -m unittest discover -s infra/tests -v`.
 
 ## Tests and lint
 

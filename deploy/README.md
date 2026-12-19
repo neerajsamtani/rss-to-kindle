@@ -2,8 +2,7 @@
 
 This guide runs the one-off web service with Docker Compose. It assumes Docker Engine and the
 Compose plugin are installed on a Linux host. The example keeps the service on loopback so a
-trusted private proxy, such as Tailscale Serve, can provide the identity header. To run on
-Railway with Tailscale inside the container, see the [Railway guide](railway.md).
+trusted private proxy, such as Tailscale Serve, can provide the identity header.
 
 ## Configure and start
 

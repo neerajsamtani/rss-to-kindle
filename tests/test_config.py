@@ -23,13 +23,13 @@ class EnvWriterTests(unittest.TestCase):
             self.addCleanup(path.stop)
 
     def test_existing_env_updates_key_and_preserves_other_lines(self) -> None:
-        self.env_path.write_text("# keep me\nKINDLE_EMAIL=old@example.com\nFEEDS=https://a.test\n")
+        self.env_path.write_text("# keep me\nSUBSTACK_SESSION_COOKIE=old\nFEEDS=https://a.test\n")
 
-        config.save_kindle_email_to_env("new@kindle.com")
+        config.save_cookie_to_env("new")
 
         self.assertEqual(
             self.env_path.read_text(),
-            "# keep me\nKINDLE_EMAIL=new@kindle.com\nFEEDS=https://a.test\n",
+            '# keep me\nSUBSTACK_SESSION_COOKIE={"value": "new"}\nFEEDS=https://a.test\n',
         )
 
     def test_existing_env_appends_missing_cookie_key(self) -> None:
@@ -40,16 +40,6 @@ class EnvWriterTests(unittest.TestCase):
         self.assertEqual(
             self.env_path.read_text(),
             '# comment\nFEEDS=https://a.test\nSUBSTACK_SESSION_COOKIE={"value": "secret", "expires": 123}\n',
-        )
-
-    def test_kindle_first_run_uses_example_placeholder(self) -> None:
-        self.example_path.write_text("# template\nKINDLE_EMAIL=name@kindle.com\nFEEDS=\n")
-
-        config.save_kindle_email_to_env("reader@kindle.com")
-
-        self.assertEqual(
-            self.env_path.read_text(),
-            "# template\nKINDLE_EMAIL=reader@kindle.com\nFEEDS=\n",
         )
 
     def test_cookie_first_run_replaces_template_key(self) -> None:
@@ -83,9 +73,9 @@ class EnvWriterTests(unittest.TestCase):
         )
 
     def test_missing_example_creates_standalone_key(self) -> None:
-        config.save_kindle_email_to_env("reader@kindle.com")
+        config.save_cookie_to_env("reader")
 
-        self.assertEqual(self.env_path.read_text(), "KINDLE_EMAIL=reader@kindle.com\n")
+        self.assertEqual(self.env_path.read_text(), 'SUBSTACK_SESSION_COOKIE={"value": "reader"}\n')
 
 
 if __name__ == "__main__":

@@ -1,5 +1,3 @@
-FROM tailscale/tailscale:v1.104.7 AS tailscale
-
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -25,22 +23,10 @@ RUN if [ "$RUN_TESTS" = "1" ]; then \
     fi
 RUN rm -rf /build
 
-# Hosts without a trusted private proxy, such as Railway, can serve the app on a tailnet.
-ARG WITH_TAILSCALE=0
-RUN --mount=type=bind,from=tailscale,source=/usr/local/bin,target=/tailscale \
-    if [ "$WITH_TAILSCALE" = "1" ]; then \
-      cp /tailscale/tailscale /tailscale/tailscaled /usr/local/bin/; \
-    fi
-
-COPY deploy/gunicorn.conf.py /app/gunicorn.conf.py
-COPY deploy/docker-entrypoint.sh deploy/tailscale-serve.sh /usr/local/bin/
-RUN chmod 755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/tailscale-serve.sh
-
 WORKDIR /app
 
 USER 1000:1000
 
 EXPOSE 8000
 
-ENTRYPOINT ["docker-entrypoint.sh"]
-CMD ["gunicorn", "--config", "/app/gunicorn.conf.py", "rss_to_kindle.web:create_app()"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--worker-class", "sync", "--timeout", "210", "--graceful-timeout", "210", "--error-logfile", "-", "rss_to_kindle.web:create_app()"]

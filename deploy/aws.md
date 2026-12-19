@@ -1,0 +1,187 @@
+# Deploy RSS to Kindle with AWS CDK
+
+CloudFront serves the public sign-in page. Cognito authenticates invited Google accounts.
+Each reader has a private library, feeds, upload paths, settings and delivery credentials.
+The administrator can manage invitations. AWS operators with infrastructure permissions
+can still access the underlying data. Keep the existing Tailscale deployment if you need a network-private endpoint.
+
+## First deployment
+
+Use Python 3.12, uv, Node 22 with npm, and AWS CLI v2. From the repository root, select a named
+AWS profile with a configured region and permission to bootstrap and deploy CDK. Prefer a
+non-root IAM role. For example, with a console sign-in profile for an AWS project:
+
+```sh
+export AWS_PROFILE=kindle
+export AWS_DEFAULT_REGION=us-east-2
+aws login --profile "$AWS_PROFILE"
+aws sts get-caller-identity
+./kindle-aws deploy
+```
+
+Replace `us-east-2` with your project's Region. For an IAM Identity Center profile, use
+`aws sso login --profile "$AWS_PROFILE"` instead of `aws login`.
+The helper bootstraps the region if needed, runs the pinned CDK CLI via npx, and prints
+the CloudFront URL. Review the IAM changes at the CDK prompt. Bootstrap creates shared
+deployment resources including an execution role with the default CDK administrator policy.
+The Lambda ZIP uses Linux x86-64 dependencies built from the lockfile. Docker is optional.
+
+### Sign in with Google
+
+1. Run `./kindle-aws google you@example.com` with the operator AWS profile. The command prints the callback URI before asking for credentials.
+2. In [Google Auth Platform](https://console.cloud.google.com/auth/clients/create), configure the app name and audience. For an external app in testing, add the owner as a test user.
+3. Create a **Web application** client. Add the exact callback URI printed by the command under **Authorized redirect URIs**. This URL ends in `/oauth2/idpresponse`.
+4. Enter the client ID and secret at the prompts. Use the primary email Google reports for the owner. The command updates the existing stack using masked CloudFormation parameters for the owner and secret. Keep these values out of Git and restrict administrative access to Cognito and Lambda.
+5. Open the CloudFront URL and choose **Continue with Google**. Cognito redirects directly to Google. A Lambda checks the verified email before registration and token issuance. The configured owner administers invitations. Only the owner and invited Google accounts can sign in. Previously issued access tokens may remain valid until expiry.
+
+The app uses authorization code flow with PKCE and holds its access token in session storage.
+Repeat the command to rotate the Google client credentials. Normal CDK deployments reuse
+the existing stack parameters. No Google credentials are needed in GitHub Actions.
+
+### Invite readers
+
+In **Settings → Invite readers**, enter a primary Google address and select **Add reader**.
+Use **Copy app link** to share the URL yourself. No invitation email is sent. If Google
+restricts your OAuth audience, also add the reader in Google Auth Platform's test users.
+The first Google sign-in creates a Cognito profile. The app supports 50 active invitations.
+Removing an address blocks sign-in, API access, queued deliveries and future feed checks.
+In-flight sends may finish. Existing signed links work until expiration. Revocation retains
+the reader’s data and credentials. Reinviting the same account restores access.
+
+The Cognito subject identifies each reader. A new deployment accepts no sign-ins until
+Google is configured. The deployment reuses Google settings on subsequent updates.
+The scheduler checks every six hours. Readers start with downloads only and automatic
+feed checks off. Running `./kindle-aws deploy` preserves those preferences.
+
+## Library and iPhone Shortcuts
+
+Library shows all requests. Filter the loaded history by available downloads, processing
+or requests needing attention. Load older requests to extend the results. Saved EPUBs
+can be downloaded or sent again without fetching the article.
+
+For an iPhone share sheet shortcut, accept URLs, URL-encode the shared link and use
+**Open URLs** with `https://YOUR_CLOUDFRONT_HOST/?url=ENCODED_LINK`. The app fills in the
+link after Google sign-in. Review the link and tap the submit button to start conversion.
+The shared URL is part of the initial request, so avoid URLs containing private tokens.
+
+## Test before enabling mail
+
+```sh
+./kindle-aws smoke
+```
+
+The smoke test creates a temporary, download-only test profile. It checks CloudFront configuration and rejection of
+anonymous API requests. It uses IAM to invoke the API Lambda directly with a synthetic reader
+event, uploads a generated PDF through a signed form, waits for the queue worker and checks the
+downloaded EPUB ZIP. Its sample remains isolated from real readers. Test interactive Cognito sign-in separately.
+Never put presigned URLs, private feed URLs or tokens in logs or support tickets.
+
+For local verification without AWS credentials:
+
+```sh
+uv run --frozen --group aws python -m unittest discover -s tests -q
+uv run --frozen --group aws python -m unittest discover -s infra/tests -q
+node --check infra/site/library.js
+npx --yes aws-cdk@2.1151.0 synth --quiet
+```
+
+## Configure delivery, feeds and expiry reminders
+
+1. In **Settings**, add your Send to Kindle address and a Gmail address. Approve that sender
+   in Amazon’s personal document settings. Create a [Gmail app password](https://myaccount.google.com/apppasswords)
+   and enable delivery. Google sign-in alone does not grant permission to send mail.
+   Changing your sender address clears the saved password.
+2. Add RSS or Atom URLs in **Feeds**. Check manually or enable automatic monitoring.
+   Both check the last three days plus undated posts. Each reader gets one automatic
+   job per URL in download mode and one in delivery mode. Enabling delivery can send
+   recent entries you previously downloaded. The separate GitHub polling workflow has
+   its own history, so overlapping subscriptions can send duplicates.
+3. Run `uv run rss-to-kindle substack-login --from-browser chrome --print` locally.
+   In **Settings → Substack access**, paste the JSON under `SUBSTACK_SESSION_COOKIE`
+   into **Session cookie** and the JSON under `SUBSTACK_CONNECT_COOKIES` into
+   **Publication cookies**. Review the detected domains and UTC dates, then save.
+   The CLI can include previously saved publication cookies. Check for expired entries.
+   Leave a field blank to keep it. A new publication list replaces the saved list.
+   Keep credentials private and under 4 KiB combined. Only the API and worker read the
+   per-reader SecureString. Old versions can remain in Parameter Store history.
+4. Warnings start 14 days before a known expiry and continue after expiry.
+   Opt into email reminders to receive a summary at your
+   signed-in address through your configured Gmail account, at most once per 24 hours.
+   This works independently of both automatic feeds and Kindle delivery. Renew the
+   cookies by pasting fresh JSON, or remove them to clear reminders.
+
+**Sent** means Gmail accepted the message. For an uncertain send, check the device
+before retrying. Saving settings may require resubmitting queued work.
+
+## Operations and teardown
+
+- Jobs enter DynamoDB before SQS. A five-minute recovery task republishes pending jobs.
+  One worker invocation handles one book, with up to two concurrent invocations. The
+  Lambda has 3,008 MiB RAM, 2 GiB temporary space and a ten-minute timeout. SQS visibility
+  is one hour. Transient failures have up to three receives before dead-lettering.
+- Check the CloudWatch alarms for errors and dead letters. They have no notification
+  subscriptions by default. Logs are retained for two weeks. Inspect the job state and
+  confirm delivery before manually retrying anything from the dead-letter queue.
+- S3 objects are private. Signed links last five minutes. Uploaded PDFs are limited to
+  50 MiB and expire after one day. EPUBs expire after 30 days. S3 expiration is asynchronous.
+  Job history, including URLs, persists in DynamoDB with point-in-time recovery.
+- This creates billable resources. Check AWS Billing for actual usage. To remove the
+  running app, use `npx --yes aws-cdk@2.1151.0 destroy RssToKindle`. This deletes the
+  Cognito pool and static site. The two DynamoDB tables, private book bucket, optional
+  per-reader SSM parameters and shared CDK bootstrap resources remain. Review them separately before
+  deleting any data. A new deployment creates fresh tables and a new bucket.
+
+## Optional deployment role
+
+Run `./kindle-aws operations --github-repo YOUR_OWNER/YOUR_REPO` as an administrator
+with an authenticated GitHub CLI. This stack assumes there is no preexisting GitHub
+OIDC provider. It trusts the current IAM user or managed operator role and the selected
+repository's main-branch deployment workflow. Use `--operator IAM_USER` to select another
+IAM user. The CDK CloudFormation execution role has broad permissions, so only trust
+administrators and a protected repository. Configure the GitHub environment named
+`aws` with `AWS_REGION` and `AWS_DEPLOY_ROLE_ARN`, restricted to main.
+
+The application does not install spending controls. Monitor spend in AWS Billing.
+
+For subsequent local deployments, set up a named role profile once. Source sessions
+are temporary. Avoid using root or copying keys into the project.
+
+```sh
+role=$(aws cloudformation describe-stacks --stack-name RssToKindleOperations \
+  --query "Stacks[0].Outputs[?OutputKey=='DeployRoleArn'].OutputValue" --output text)
+aws configure set role_arn "$role" --profile kindle-deploy
+aws configure set source_profile kindle --profile kindle-deploy
+aws configure set region us-east-2 --profile kindle-deploy
+```
+
+For each session, sign in as the trusted operator.
+
+```sh
+aws login --profile kindle
+aws sts get-caller-identity --profile kindle-deploy
+AWS_PROFILE=kindle-deploy ./kindle-aws deploy
+```
+
+## GitHub Actions deployment
+
+The **Deploy AWS library** workflow runs lint, tests and CDK synthesis on pull requests
+to `main`. Each push to `main`, including a merge, reruns the checks. Once both jobs
+pass, the deployment job uses GitHub OIDC to assume the deployment role and deploy
+the application stack with its existing parameters. A manual run from `main` follows
+the same checks. Deployments run one at a time and skip superseded commits.
+
+Create the operations stack above and bootstrap the target region first. In GitHub,
+restrict the `aws` environment to the `main` branch and set `AWS_REGION` and
+`AWS_DEPLOY_ROLE_ARN` as environment variables. Use the operations stack's
+`DeployRoleArn` output. Keep the workflow name and environment in sync with the
+role's trust policy. Only the deployment job requests an OIDC token. Protect `main`
+against unreviewed changes because a push can change infrastructure.
+
+The deployment role can assume the regional CDK deployment, asset publishing and lookup
+roles and describe the app and bootstrap stacks. Use the operator profile for Google setup
+and smoke testing. The independent **Fetch & Send Articles** workflow can remain disabled.
+
+Destroying the application stack
+leaves the operations stack in place. To remove it, run
+`npx --yes aws-cdk@2.1151.0 --app 'uv run --frozen --group aws python -m infra.operations' destroy RssToKindleOperations`.
+Check for other consumers of the GitHub OIDC provider before deletion.

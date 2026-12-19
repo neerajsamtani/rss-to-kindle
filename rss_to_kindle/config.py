@@ -31,7 +31,6 @@ def load_config(require_feeds: bool = True) -> dict:
         "sender_password": os.getenv("SENDER_PASSWORD", ""),
         "smtp_host": os.getenv("SMTP_HOST", "smtp.gmail.com"),
         "smtp_port": int(os.getenv("SMTP_PORT", "587")),
-        "poll_interval_minutes": int(os.getenv("POLL_INTERVAL_MINUTES", "30")),
     }
 
     _validate(config, require_feeds=require_feeds)
@@ -120,26 +119,6 @@ def load_feeds() -> list[str]:
     return _parse_feeds(os.getenv("FEEDS", ""))
 
 
-def add_feed_to_env(feed_url: str) -> None:
-    """Append a feed URL to the feeds list in the .env file."""
-    key = "FEEDS"
-
-    if ENV_PATH.exists():
-        lines = ENV_PATH.read_text().splitlines()
-        for i, line in enumerate(lines):
-            if line.startswith(f"{key}="):
-                existing = line[len(f"{key}=") :]
-                lines[i] = (
-                    f"{key}={existing},{feed_url}" if existing.strip() else f"{key}={feed_url}"
-                )
-                break
-        else:
-            lines.append(f"{key}={feed_url}")
-        ENV_PATH.write_text("\n".join(lines) + "\n")
-    else:
-        ENV_PATH.write_text(f"{key}={feed_url}\n")
-
-
 def _update_existing_env_key(key: str, new_line: str) -> bool:
     """Update a key in an existing .env and report whether the file existed."""
     if not ENV_PATH.exists():
@@ -155,48 +134,10 @@ def _update_existing_env_key(key: str, new_line: str) -> bool:
     return True
 
 
-def save_kindle_email_to_env(email: str) -> None:
-    """Write or update KINDLE_EMAIL in the .env file."""
-    key = "KINDLE_EMAIL"
-    new_line = f"{key}={email}"
-
-    if _update_existing_env_key(key, new_line):
-        return
-    if ENV_EXAMPLE_PATH.exists():
-        text = ENV_EXAMPLE_PATH.read_text()
-        text = text.replace(f"{key}=name@kindle.com", new_line)
-        ENV_PATH.write_text(text)
-    else:
-        ENV_PATH.write_text(new_line + "\n")
-
-
-def remove_feed_from_env(feed_url: str) -> None:
-    """Remove a feed URL from the feeds list in the .env file."""
-    key = "FEEDS"
-
-    if not ENV_PATH.exists():
-        raise ValueError(f"Feed not found: {feed_url}")
-
-    lines = ENV_PATH.read_text().splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith(f"{key}="):
-            existing = line[len(f"{key}=") :]
-            feeds = [u.strip() for u in existing.split(",") if u.strip()]
-            if feed_url not in feeds:
-                raise ValueError(f"Feed not found: {feed_url}")
-            feeds.remove(feed_url)
-            lines[i] = f"{key}={','.join(feeds)}"
-            break
-    else:
-        raise ValueError(f"Feed not found: {feed_url}")
-
-    ENV_PATH.write_text("\n".join(lines) + "\n")
-
-
 def save_cookie_to_env(cookie_value: str, expires: int | None = None) -> None:
     """Write or update SUBSTACK_SESSION_COOKIE as JSON in the .env file."""
     key = "SUBSTACK_SESSION_COOKIE"
-    data: dict = {"value": cookie_value}
+    data: dict = {"value": cookie_value} if cookie_value else {}
     if expires is not None:
         data["expires"] = expires
     new_line = f"{key}={json.dumps(data)}"

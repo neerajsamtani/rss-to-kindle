@@ -254,14 +254,22 @@ def send_to_kindle(
     smtp_port: int = 587,
 ) -> None:
     """Send an article as an EPUB attachment to a Kindle email address."""
+    msg = epub_message(article.title, build_epub(article), kindle_email, sender_email)
+    _send_email(msg, sender_email, sender_password, smtp_host, smtp_port)
+
+
+def epub_message(
+    title: str, epub_data: bytes, kindle_email: str, sender_email: str
+) -> EmailMessage:
+    """Attach an already built book for SMTP or SES."""
+    title = " ".join(title.splitlines())
     msg = EmailMessage()
-    msg["Subject"] = article.title
+    msg["Subject"] = title
     msg["From"] = sender_email
     msg["To"] = kindle_email
-    msg.set_content(f"Article: {article.title}")
+    msg.set_content(f"Article: {title}")
 
-    epub_data = build_epub(article)
-    safe_title = article.title.replace(":", " -")
+    safe_title = title.replace(":", " -")
     safe_title = "".join(c if c not in '/\\<>"|?*' else "_" for c in safe_title)
     filename = f"{safe_title[:80]}.epub"
 
@@ -272,7 +280,7 @@ def send_to_kindle(
         filename=filename,
     )
 
-    _send_email(msg, sender_email, sender_password, smtp_host, smtp_port)
+    return msg
 
 
 def send_expiry_notification(

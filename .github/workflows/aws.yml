@@ -1,0 +1,91 @@
+name: Deploy AWS library
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run ruff check
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format . --check
+
+      - name: Run unit tests
+        run: uv run python -m unittest discover -s tests -q
+
+  aws:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: uv sync --frozen --group aws --python 3.12
+      - run: uv run --frozen --group aws python -m unittest discover -s infra/tests -q
+      - run: node --check infra/site/library.js
+      - run: node --test infra/tests/login.test.mjs
+      - run: npx --yes aws-cdk@2.1151.0 synth --quiet
+        env:
+          AWS_EC2_METADATA_DISABLED: "true"
+
+  deploy:
+    needs: [lint, aws]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: aws
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: aws-library
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: uv sync --frozen --group aws --python 3.12
+      - name: Check that this commit is still at the tip of main
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$GITHUB_SHA" = "$head" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping deployment because main has advanced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.current.outputs.deploy == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Deploy CDK
+        if: steps.current.outputs.deploy == 'true'
+        run: npx --yes aws-cdk@2.1151.0 deploy --ci --require-approval never --previous-parameters
