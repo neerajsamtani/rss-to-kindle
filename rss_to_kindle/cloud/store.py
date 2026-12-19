@@ -30,7 +30,14 @@ def feeds():
 
 
 def books():
-    return boto3.client("s3", config=boto3.session.Config(signature_version="s3v4"))
+    # Newly created buckets redirect global requests, breaking browser uploads.
+    region = os.environ.get("AWS_REGION") or os.environ["AWS_DEFAULT_REGION"]
+    return boto3.client(
+        "s3",
+        region_name=region,
+        endpoint_url=f"https://s3.{region}.amazonaws.com",
+        config=boto3.session.Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+    )
 
 
 def get(job_id: str) -> dict | None:

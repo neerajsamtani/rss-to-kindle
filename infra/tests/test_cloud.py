@@ -24,6 +24,16 @@ def page(content):
 
 
 class CloudTests(unittest.TestCase):
+    @patch.dict(os.environ, AWS_REGION="us-east-2")
+    def test_signed_urls_use_regional_bucket_host(self):
+        client = store.books()
+        upload = client.generate_presigned_post("books-test", "sample.pdf")
+        download = client.generate_presigned_url(
+            "get_object", Params={"Bucket": "books-test", "Key": "sample.epub"}
+        )
+        for url in (upload["url"], download):
+            self.assertEqual(httpx.URL(url).host, "books-test.s3.us-east-2.amazonaws.com")
+
     def setUp(self):
         self.enterContext(
             patch.dict(
@@ -42,6 +52,7 @@ class CloudTests(unittest.TestCase):
             )
         )
         os.environ.pop("AWS_PROFILE", None)
+        os.environ.pop("AWS_REGION", None)
         self.enterContext(mock_aws())
         ddb = boto3.client("dynamodb")
         for name, keys in (("jobs", ["id", "history", "created", "pending"]), ("feeds", ["id"])):
