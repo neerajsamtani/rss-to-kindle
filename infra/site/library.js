@@ -37,6 +37,7 @@ async function signIn() {
   storage.verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(storage.verifier));
   location.assign(config.login + "/oauth2/authorize?" + new URLSearchParams({
+    ...(config.provider === "Google" ? {identity_provider: "Google"} : {}),
     response_type: "code", scope: "openid", client_id: config.client, redirect_uri: redirect,
     state: storage.state, code_challenge_method: "S256", code_challenge: encode(challenge)
   }));
@@ -46,9 +47,15 @@ async function authenticate() {
   const params = new URLSearchParams(location.search);
   if (params.has("code") || params.has("error")) {
     history.replaceState(null, "", "/");
-    if (!storage.state || params.get("state") !== storage.state || !params.has("code"))
+    if (!storage.state || params.get("state") !== storage.state || !storage.verifier)
       throw Error("Sign-in was interrupted. Please sign in again.");
     storage.removeItem("state");
+    if (!params.has("code")) {
+      storage.removeItem("verifier");
+      throw Error(config.provider === "Google"
+        ? "Sign-in didn’t finish. Try again with the Google account that owns this library."
+        : "Sign-in was interrupted. Please try again.");
+    }
     const response = await fetch(config.login + "/oauth2/token", {
       method: "POST", body: new URLSearchParams({
         grant_type: "authorization_code", client_id: config.client, redirect_uri: redirect,
@@ -60,8 +67,10 @@ async function authenticate() {
     storage.token = (await response.json()).access_token;
   }
   if (storage.token) {
-    $("account").textContent = "Sign out";
+    $("account").hidden = false;
     await refresh();
+    $("welcome").hidden = true;
+    $("intro").hidden = false;
     $("workspace").hidden = false;
   }
 }
@@ -74,7 +83,9 @@ async function api(path, method = "GET", body) {
   if (response.status === 401 || response.status === 403) {
     storage.clear();
     $("workspace").hidden = true;
-    $("account").textContent = "Sign in";
+    $("account").hidden = true;
+    $("intro").hidden = true;
+    $("welcome").hidden = false;
     throw Error("Session expired. Please sign in again.");
   }
   const result = await response.json();
@@ -210,6 +221,7 @@ async function submit(fields) {
 }
 
 action($("account"), signIn);
+action($("enter"), signIn);
 action($("submit"), () => submit({url: $("link").value.trim()}), "submit");
 action($("subscribe"), async () => {
   await api("/feeds", "POST", {url: $("feed").value.trim()});
@@ -233,6 +245,11 @@ document.querySelectorAll("nav button").forEach(button => action(button, () => s
 action($("more"), () => refresh(true));
 fetch("config.json").then(response => response.json()).then(async settings => {
   config = settings;
-  $("account").disabled = false;
-  await authenticate();
+  if (config.provider === "Google") {
+    $("google").removeAttribute("hidden");
+    $("enter-label").textContent = "Continue with Google";
+  }
+  try { await authenticate(); }
+  catch (error) { storage.clear(); $("account").hidden = true; throw error; }
+  finally { $("enter").disabled = false; }
 }).catch(error => notice(error.message));

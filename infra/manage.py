@@ -188,6 +188,49 @@ def deploy(owner, delivery, schedule):
     click.echo(result["SiteUrl"])
 
 
+def configure_google(owner, client_id, secret):
+    if not client_id.endswith(".apps.googleusercontent.com") or not secret or "@" not in owner:
+        raise click.ClickException(
+            "Provide the owner email, Google web client ID and client secret."
+        )
+    cf = boto3.client("cloudformation")
+    stack = cf.describe_stacks(StackName="RssToKindle")["Stacks"][0]
+    values = {
+        "GoogleClientId": client_id,
+        "GoogleClientSecret": secret,
+        "GoogleOwner": owner.lower(),
+    }
+    keys = {param["ParameterKey"] for param in stack["Parameters"]}
+    if not keys.issuperset(values):
+        raise click.ClickException("Deploy the current CDK stack before enabling Google.")
+    params = [
+        {"ParameterKey": key, "ParameterValue": values[key]}
+        if key in values
+        else {"ParameterKey": key, "UsePreviousValue": True}
+        for key in keys
+    ]
+    cf.update_stack(
+        StackName=stack["StackId"],
+        UsePreviousTemplate=True,
+        Capabilities=["CAPABILITY_NAMED_IAM"],
+        Parameters=params,
+    )
+    cf.get_waiter("stack_update_complete").wait(
+        StackName=stack["StackId"], WaiterConfig={"Delay": 10, "MaxAttempts": 90}
+    )
+
+
+@main.command()
+@click.argument("owner")
+def google(owner):
+    """Use a Google Web client for the single verified owner of this library."""
+    click.echo("Google authorized redirect URI: " + outputs()["GoogleCallback"])
+    client_id = click.prompt("Google client ID")
+    secret = click.prompt("Google client secret", hide_input=True)
+    configure_google(owner.strip(), client_id.strip(), secret.strip())
+    click.echo("Google sign-in enabled.")
+
+
 @main.command()
 @click.argument("email")
 def invite(email):
@@ -365,6 +408,7 @@ def smoke():
         authorize = web.get(
             settings["login"] + "/oauth2/authorize",
             params={
+                **({"identity_provider": "Google"} if settings.get("provider") == "Google" else {}),
                 "response_type": "code",
                 "scope": "openid",
                 "client_id": settings["client"],
@@ -373,11 +417,22 @@ def smoke():
                 "code_challenge_method": "S256",
                 "code_challenge": secrets.token_urlsafe(32),
             },
-            follow_redirects=True,
+            follow_redirects=settings.get("provider") != "Google",
         )
-        if not authorize.is_success or authorize.url.path != "/login":
+        if settings.get("provider") == "Google":
+            destination = httpx.URL(authorize.headers.get("location", ""))
+            if (
+                not authorize.is_redirect
+                or destination.scheme != "https"
+                or destination.host != "accounts.google.com"
+                or destination.params.get("redirect_uri") != stack["GoogleCallback"]
+            ):
+                raise click.ClickException("Cognito did not redirect to Google.")
+        elif not authorize.is_success or authorize.url.path != "/login":
             raise click.ClickException("Cognito did not present the sign-in page.")
-        click.echo("CloudFront assets, sign-in page, API preflight and anonymous rejection passed.")
+        click.echo(
+            "CloudFront assets, sign-in redirect, API preflight and anonymous rejection passed."
+        )
         if request("GET", "/jobs")["mode"] != "preview":
             raise click.ClickException("The API is not in preview mode.")
         post = request("POST", "/uploads")

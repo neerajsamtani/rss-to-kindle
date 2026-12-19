@@ -1,8 +1,8 @@
 # Deploy RSS to Kindle with AWS CDK
 
 This is a single-owner library. CloudFront serves a public sign-in page, and the HTTP API
-requires Cognito access tokens. Self-registration is disabled. Everyone an AWS administrator
-adds to this user pool has the same access to the library and the configured Kindle.
+requires Cognito access tokens. Self-registration is disabled. In password mode, every invited user
+shares the library. Google mode restricts sign-in to one verified Google email address.
 Keep the existing Tailscale deployment if you need a network-private endpoint.
 
 ## First deployment
@@ -16,7 +16,7 @@ export AWS_PROFILE=kindle
 export AWS_DEFAULT_REGION=us-east-2
 aws login --profile "$AWS_PROFILE"
 aws sts get-caller-identity
-./kindle-aws deploy --owner you@example.com
+./kindle-aws deploy
 ```
 
 Replace `us-east-2` with your project's Region. For an IAM Identity Center profile, use
@@ -26,8 +26,22 @@ the CloudFront URL. Review the IAM changes at the CDK prompt. Bootstrap creates 
 deployment resources including an execution role with the default CDK administrator policy.
 The Lambda ZIP uses Linux x86-64 dependencies built from the lockfile. Docker is optional.
 
-Open the URL and use the temporary password from Cognito. If you deployed without an owner,
-run the following once. This sends an invitation email.
+### Sign in with Google
+
+1. Run `./kindle-aws google you@example.com` with the operator AWS profile. The command prints the callback URI before asking for credentials.
+2. In [Google Auth Platform](https://console.cloud.google.com/auth/clients/create), configure the app name and audience. For an external app in testing, add the owner as a test user.
+3. Create a **Web application** client. Add the exact callback URI printed by the command under **Authorized redirect URIs**. This URL ends in `/oauth2/idpresponse`.
+4. Enter the client ID and secret at the prompts. Use the primary email Google reports for the owner. The command updates the existing stack using masked CloudFormation parameters for the owner and secret. Keep these values out of Git and restrict administrative access to Cognito and Lambda.
+5. Open the CloudFront URL and choose **Continue with Google**. Cognito redirects directly to Google. A Lambda checks the verified email before registration and token issuance. Other Google accounts and password sign-ins are denied. Previously issued access tokens may remain valid until expiry.
+
+The app uses authorization code flow with PKCE and holds its access token in session storage.
+Repeat the command to rotate the Google client credentials. Normal CDK deployments reuse
+the existing stack parameters. No Google credentials are needed in GitHub Actions.
+
+### Password sign-in without Google
+
+If Google has not been configured, send the owner a Cognito invitation and use the
+temporary password to choose a new one. Skip this step when using Google.
 
 ```sh
 ./kindle-aws invite you@example.com

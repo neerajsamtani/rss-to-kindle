@@ -43,6 +43,7 @@ jobs:
       - run: uv sync --frozen --group aws --python 3.12
       - run: uv run --frozen --group aws python -m unittest discover -s infra/tests -q
       - run: node --check infra/site/library.js
+      - run: node --test infra/tests/login.test.mjs
       - run: npx --yes aws-cdk@2.1151.0 synth --quiet
         env:
           AWS_EC2_METADATA_DISABLED: "true"

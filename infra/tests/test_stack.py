@@ -48,6 +48,40 @@ class StackTests(unittest.TestCase):
         )
         self.assertNotIn("ses:Send", str(template.to_json()))
 
+    def test_google_provider_is_conditional_and_owner_checked(self):
+        template = self.synth()
+        doc = template.to_json()
+        self.assertTrue(doc["Parameters"]["GoogleClientSecret"]["NoEcho"])
+        self.assertTrue(doc["Parameters"]["GoogleOwner"]["NoEcho"])
+        self.assertEqual(doc["Resources"]["Google"]["Condition"], "UseGoogle")
+        template.has_resource_properties(
+            "AWS::Cognito::UserPoolIdentityProvider",
+            {
+                "ProviderType": "Google",
+                "AttributeMapping": {"email": "email", "email_verified": "email_verified"},
+                "ProviderDetails": Match.object_like(
+                    {"client_secret": {"Ref": "GoogleClientSecret"}}
+                ),
+            },
+        )
+        template.has_resource_properties(
+            "AWS::Cognito::UserPoolClient",
+            {
+                "SupportedIdentityProviders": [
+                    {"Fn::If": ["UseGoogle", {"Ref": "Google"}, "COGNITO"]}
+                ],
+                "AllowedOAuthFlows": ["code"],
+            },
+        )
+        template.has_resource_properties(
+            "AWS::Cognito::UserPool",
+            {
+                "LambdaConfig": Match.object_like(
+                    {"PreSignUp": Match.any_value(), "PreTokenGeneration": Match.any_value()}
+                )
+            },
+        )
+
     def test_live_opt_in(self):
         template = self.synth(schedule="yes", delivery="ses")
         template.has_resource_properties(

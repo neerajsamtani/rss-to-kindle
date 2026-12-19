@@ -56,10 +56,35 @@ class KindleStack(cdk.Stack):
         )
         origin = "https://" + distribution.distribution_domain_name
 
+        google_id = cdk.CfnParameter(self, "GoogleClientId", default="").value_as_string
+        secret = cdk.CfnParameter(self, "GoogleClientSecret", default="", no_echo=True)
+        owner = cdk.CfnParameter(self, "GoogleOwner", default="", no_echo=True)
+        google = cdk.CfnCondition(
+            self,
+            "UseGoogle",
+            expression=cdk.Fn.condition_not(cdk.Fn.condition_equals(google_id, "")),
+        )
+        identity = fn.Function(
+            self,
+            "OwnerCheck",
+            code=fn.Code.from_asset("infra/identity", exclude=["__pycache__", "*.pyc"]),
+            runtime=fn.Runtime.PYTHON_3_12,
+            handler="owner.authorize",
+            environment={"GOOGLE_OWNER": owner.value_as_string},
+            log_group=logs.LogGroup(
+                self,
+                "IdentityLogs",
+                retention=logs.RetentionDays.TWO_WEEKS,
+                removal_policy=cdk.RemovalPolicy.DESTROY,
+            ),
+        )
         pool = cognito.UserPool(
             self,
             "Owner",
             self_sign_up_enabled=False,
+            lambda_triggers=cognito.UserPoolTriggers(
+                pre_sign_up=identity, pre_token_generation=identity
+            ),
             sign_in_aliases=cognito.SignInAliases(email=True),
             account_recovery=cognito.AccountRecovery.EMAIL_ONLY,
             removal_policy=cdk.RemovalPolicy.DESTROY,
@@ -70,6 +95,20 @@ class KindleStack(cdk.Stack):
                 domain_prefix=f"rss-kindle-{self.account}-{self.region}"
             ),
         )
+        provider = cognito.CfnUserPoolIdentityProvider(
+            self,
+            "Google",
+            user_pool_id=pool.user_pool_id,
+            provider_name="Google",
+            provider_type="Google",
+            provider_details={
+                "client_id": google_id,
+                "client_secret": secret.value_as_string,
+                "authorize_scopes": "openid email profile",
+            },
+            attribute_mapping={"email": "email", "email_verified": "email_verified"},
+        )
+        provider.cfn_options.condition = google
         client = pool.add_client(
             "Web",
             generate_secret=False,
@@ -81,6 +120,12 @@ class KindleStack(cdk.Stack):
                 logout_urls=[origin + "/"],
             ),
         )
+
+        # A conditional Ref orders provider creation before the app client update.
+        client.node.default_child.supported_identity_providers = [
+            cdk.Fn.condition_if(google.logical_id, provider.ref, "COGNITO").to_string()
+        ]
+        cdk.CfnOutput(self, "GoogleCallback", value=domain.base_url() + "/oauth2/idpresponse")
 
         books = s3.Bucket(
             self,
@@ -263,6 +308,9 @@ class KindleStack(cdk.Stack):
                         "api": api.api_endpoint,
                         "client": client.user_pool_client_id,
                         "login": domain.base_url(),
+                        "provider": cdk.Fn.condition_if(
+                            google.logical_id, "Google", "COGNITO"
+                        ).to_string(),
                     },
                 ),
             ],
