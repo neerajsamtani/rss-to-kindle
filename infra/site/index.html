@@ -52,7 +52,7 @@
     </section>
     <p role="status" id="notice" hidden></p>
     <div id="workspace" hidden>
-      <section class="submit-card">
+      <section id="composer" class="submit-card">
         <form id="submit">
           <label for="link">Article or PDF link</label>
           <div class="input-row">
@@ -70,12 +70,49 @@
         <button id="feeds" aria-pressed="false">Feeds</button>
         <button id="settings" aria-pressed="false">Settings</button>
       </nav>
-      <section class="submit-card" id="preferences" hidden>
-        <h2>Delivery settings</h2>
-        <p id="destination"></p>
-        <p id="polling"></p>
-        <p id="cookies"></p>
-        <p class="form-hint">Change mail settings and renew Substack access from the deployment CLI with <code>./kindle-aws configure</code>. Include <code>--smtp</code> for SMTP delivery.</p>
+      <section id="preferences" hidden>
+        <p class="eyebrow" id="reader"></p>
+        <form id="profile" class="submit-card">
+          <h2>Kindle delivery</h2>
+          <p class="form-hint">Your EPUBs stay available for download for 30 days. To email them too, add your sender to Amazon’s Approved Personal Document E-mail List.</p>
+          <label class="toggle"><input type="checkbox" id="delivery"> Send new books to my Kindle</label>
+          <div class="fields">
+            <label>Kindle address<input type="email" id="kindle" placeholder="reader@kindle.com"></label>
+            <label>Sender email<input type="email" id="sender" placeholder="you@gmail.com" autocomplete="off"></label>
+            <label>Outgoing mail server<select id="server"></select></label>
+            <label>Mail app password<input id="password" type="password" autocomplete="new-password" placeholder="App password"></label>
+          </div>
+          <p class="form-hint">Use an app password from your email provider. Changing sender or server requires a new app password.</p>
+          <label class="toggle" id="forget-mail"><input id="clear-password" type="checkbox"> Remove saved app password</label>
+          <hr>
+          <h2>Feed monitoring</h2>
+          <label class="toggle"><input type="checkbox" id="automatic"> Check my active feeds every six hours</label>
+          <label>Include articles from the last <input type="number" min="1" max="30" id="days" required> days</label>
+          <p class="form-hint">Manage subscriptions in Feeds. Checks include undated posts. Your first delivery can send several books.</p>
+          <hr>
+          <details>
+            <summary>Substack access</summary>
+            <p class="form-hint" id="cookie-status"></p>
+            <label>Session cookie<input id="session-cookie" type="password" autocomplete="new-password" placeholder="substack.sid value"></label>
+            <label>Publication cookies<textarea id="connections" rows="2" autocomplete="off" spellcheck="false" placeholder='{"publication.example.com":"connect.sid value"}'></textarea></label>
+            <p class="form-hint">Leave blank to keep saved cookies. A new publication list replaces the old one. Only use your own credentials.</p>
+            <label class="toggle"><input id="clear-cookies" type="checkbox"> Remove all Substack cookies</label>
+          </details>
+          <hr>
+          <button>Save settings</button>
+          <p id="saved" role="status"></p>
+        </form>
+        <section id="members" class="submit-card" hidden>
+          <h2>Invite readers</h2>
+          <p class="form-hint">Add a Google address, then share the app link yourself. Each reader gets a private library. Removing access stops future checks and sign-ins.</p>
+          <form id="invite-form">
+            <label for="invite-email">Google email</label>
+            <div class="input-row"><input type="email" id="invite-email" required placeholder="friend@gmail.com"><button>Add reader</button></div>
+          </form>
+          <button class="quiet" id="copy-link">Copy app link</button>
+          <ul id="invited"></ul>
+          <p id="invite-result" role="status"></p>
+        </section>
       </section>
       <form id="subscribe" hidden>
         <label for="feed">RSS or Atom feed URL</label>

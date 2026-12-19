@@ -5,8 +5,9 @@ attachments. Substack session cookies can be used for paid publications you can 
 
 ## Serverless AWS deployment
 
-[Deploy with AWS CDK](deploy/aws.md) for a private web library with Google or invitation sign-in, PDF uploads, scheduled
-RSS checks and EPUB downloads. The default deployment keeps email and RSS polling off.
+[Deploy with AWS CDK](deploy/aws.md) for invite-only Google sign-in and private libraries.
+Readers manage their own feeds, Kindle address, mail credentials and Substack access in the
+web app. Email and six-hour RSS checks are opt-in for each reader.
 It runs independently of the local CLI, Docker service and GitHub Actions fetch schedule.
 
 ## Install and configure

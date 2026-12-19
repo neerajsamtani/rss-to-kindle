@@ -12,7 +12,7 @@ from botocore.exceptions import EndpointConnectionError
 from moto import mock_aws
 from PIL import Image, ImageDraw
 
-from rss_to_kindle.cloud import api, poller, store, worker
+from rss_to_kindle.cloud import api, poller, preferences, store, worker
 from rss_to_kindle.fetcher import FetchedPage, PublicFetchError
 
 URL = "https://example.org/reading"
@@ -55,7 +55,10 @@ class CloudTests(unittest.TestCase):
         os.environ.pop("AWS_REGION", None)
         self.enterContext(mock_aws())
         ddb = boto3.client("dynamodb")
-        for name, keys in (("jobs", ["id", "history", "created", "pending"]), ("feeds", ["id"])):
+        for name, keys in (
+            ("jobs", ["id", "history", "created", "pending"]),
+            ("feeds", ["id", "owner"]),
+        ):
             options = {}
             if name == "jobs":
                 options["GlobalSecondaryIndexes"] = [
@@ -72,6 +75,14 @@ class CloudTests(unittest.TestCase):
                         KeySchema=[dict(AttributeName="pending", KeyType="HASH")],
                         Projection=dict(ProjectionType="KEYS_ONLY"),
                     ),
+                ]
+            else:
+                options["GlobalSecondaryIndexes"] = [
+                    dict(
+                        IndexName="byOwner",
+                        KeySchema=[dict(AttributeName="owner", KeyType="HASH")],
+                        Projection=dict(ProjectionType="ALL"),
+                    )
                 ]
             ddb.create_table(
                 TableName=name,
@@ -93,12 +104,12 @@ class CloudTests(unittest.TestCase):
             )
         )
 
-    def request(self, method="POST", path="/jobs", data=REQUEST, status=202):
+    def request(self, method="POST", path="/jobs", data=REQUEST, status=202, user="test"):
         response = api.api(
             {
                 "requestContext": {
                     "http": {"method": method},
-                    "authorizer": {"jwt": {"claims": {"token_use": "access", "sub": "test"}}},
+                    "authorizer": {"jwt": {"claims": {"token_use": "access", "sub": user}}},
                 },
                 "rawPath": path,
                 "body": json.dumps(data),
@@ -147,7 +158,9 @@ class CloudTests(unittest.TestCase):
         image = Image.new("RGB", (300, 400), "white")
         ImageDraw.Draw(image).text((20, 80), "Kindle sample", fill="black", font_size=28)
         image.save(pdf, "PDF")
-        store.books().put_object(Bucket="books-test", Key="uploads/" + upload, Body=pdf.getvalue())
+        store.books().put_object(
+            Bucket="books-test", Key="uploads/test/" + upload, Body=pdf.getvalue()
+        )
         job = self.request(data={"upload": upload, "request_id": "sample-upload-identifier"})
         self.assertEqual(self.run_job(job["id"])["status"], "ready")
         self.fetch.assert_not_called()
@@ -166,12 +179,19 @@ class CloudTests(unittest.TestCase):
             poller.poll({}, None)
             fetch.assert_not_called()
             self.request("PATCH", path, {"enabled": True}, 200)
+            poller.poll({}, None)
+            fetch.assert_not_called()
+            os.environ["SCHEDULED"] = "yes"
+            preferences.save("test", {"scheduled": True})
             poller.poll({"id": "scheduler-event"}, None)
             poller.poll({}, None)
-            self.assertEqual(store.jobs().scan()["Count"], 1)
+            self.assertEqual(len(self.request("GET", status=200)["jobs"]), 1)
             os.environ["DELIVERY"] = "ses"
+            store.jobs().put_item(
+                Item={"id": "settings#test", "scheduled": True, "delivery": "ses"}
+            )
             poller.poll({}, None)
-            self.assertEqual(store.jobs().scan()["Count"], 2)
+            self.assertEqual(len(self.request("GET", status=200)["jobs"]), 2)
         self.request("DELETE", path, {}, 200)
         self.assertEqual(store.all_feeds(), [])
 
@@ -203,9 +223,10 @@ class CloudTests(unittest.TestCase):
             sender_password="test",
             kindle_email="to@example.org",
         )
+        store.jobs().put_item(Item={"id": "settings#test", "delivery": "smtp"})
         job = self.request()
         with (
-            patch.object(worker, "settings", return_value=config),
+            patch.object(preferences, "secrets", return_value=config),
             patch.object(worker.smtplib, "SMTP") as smtp,
         ):
             send = smtp.return_value.__enter__.return_value.send_message
@@ -223,7 +244,7 @@ class CloudTests(unittest.TestCase):
 
     def test_mode_change(self):
         job = self.request()
-        os.environ["DELIVERY"] = "ses"
+        preferences.save("test", {"days": 5})
         self.assertEqual(self.run_job(job["id"])["status"], "failed")
         self.fetch.assert_not_called()
 
@@ -232,9 +253,7 @@ class CloudTests(unittest.TestCase):
 
         os.environ["DELIVERY"] = "ses"
         config = {"sender_email": "sender@example.org", "kindle_email": "kindle@example.org"}
-        boto3.client("ssm").put_parameter(
-            Name="/config", Value=json.dumps(config), Type="SecureString"
-        )
+        store.jobs().put_item(Item={"id": "settings#test", "delivery": "ses", **config})
         job = self.request()
         original_client = boto3.client
         ses = Mock()
@@ -278,6 +297,7 @@ class CloudTests(unittest.TestCase):
                     manage.main,
                     [
                         "migrate",
+                        "test",
                         "--sent",
                         "sent.json",
                         "--sqlite",
@@ -291,7 +311,8 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(store.jobs().scan()["Count"], 2)
         self.assertEqual(len(store.all_feeds()), 1)
         os.environ["DELIVERY"] = "ses"
-        self.assertEqual(store.enqueue("rss", URL, url=URL)["status"], "sent")
+        store.jobs().put_item(Item={"id": "settings#test", "delivery": "ses"})
+        self.assertEqual(store.enqueue("test", "rss", URL, url=URL)["status"], "sent")
         self.assertNotIn(
             "Messages", boto3.client("sqs").receive_message(QueueUrl=os.environ["QUEUE"])
         )
@@ -342,19 +363,165 @@ class CloudTests(unittest.TestCase):
         with (
             runner.isolated_filesystem(),
             patch.object(
-                manage, "outputs", return_value={"ConfigPath": "/config", "JobsTable": "jobs"}
+                manage,
+                "outputs",
+                return_value={
+                    "ConfigPath": "/config",
+                    "JobsTable": "jobs",
+                    "DeliveryMode": "smtp",
+                    "ScheduleEnabled": "no",
+                },
             ),
         ):
             Path(".env").write_text(
-                "SENDER_EMAIL=from@example.org\nKINDLE_EMAIL=reader@example.org\n"
+                "SENDER_EMAIL=from@example.org\nKINDLE_EMAIL=reader@kindle.com\n"
                 'SENDER_PASSWORD=private-password\nSUBSTACK_SESSION_COOKIE={"value":"secret","expires":12345}\n'
             )
-            result = runner.invoke(manage.main, ["configure", "--smtp"], catch_exceptions=False)
+            result = runner.invoke(
+                manage.main, ["configure", "test", "--smtp"], catch_exceptions=False
+            )
             self.assertEqual(result.exit_code, 0)
-        self.assertEqual(worker.settings()["sender_password"], "private-password")
+        self.assertEqual(
+            preferences.secrets("test", preferences.profile("test"))["sender_password"],
+            "private-password",
+        )
         info = self.request("GET", "/settings", status=200)
-        self.assertEqual(info["recipient"], "r…@example.org")
-        self.assertEqual(info["expiry"], 12345)
+        self.assertEqual(info["kindle_email"], "reader@kindle.com")
+        self.assertTrue(info["cookies"])
         self.assertNotIn("secret", json.dumps(info))
         self.assertNotIn("private-password", json.dumps(info))
         self.assertEqual(self.request("GET", status=200)["jobs"], [])
+
+    def test_two_readers_cannot_access_each_others_books_or_feeds(self):
+        job = self.request()
+        self.run_job(job["id"])
+        other = self.request(user="second")
+        self.assertNotEqual(job["id"], other["id"])
+        self.assertEqual(
+            [j["id"] for j in self.request("GET", status=200, user="second")["jobs"]], [other["id"]]
+        )
+        self.request("GET", "/jobs/" + job["id"], status=404, user="second")
+        self.request(
+            data={"original": job["id"], "request_id": "another-request-id"},
+            status=404,
+            user="second",
+        )
+        feed = self.request("POST", "/feeds", {"url": URL}, 201)
+        self.assertEqual(self.request("GET", "/feeds", status=200, user="second")["feeds"], [])
+        for method in ("PATCH", "POST", "DELETE"):
+            self.request(method, "/feeds/" + feed["id"], {"enabled": False}, 404, user="second")
+        self.assertNotEqual(
+            feed["id"], self.request("POST", "/feeds", {"url": URL}, 201, user="second")["id"]
+        )
+        post = self.request("POST", "/uploads", {}, 200)
+        self.assertTrue(post["fields"]["key"].startswith("uploads/test/"))
+        with patch.object(poller, "safe_http_get") as fetch:
+            poller.poll({"feed_id": feed["id"], "owner": "second"}, None)
+            fetch.assert_not_called()
+
+    def test_settings_are_private_and_credentials_are_write_only(self):
+        os.environ.update(DELIVERY="smtp", SCHEDULED="yes")
+        first = dict(
+            sender_email="first@gmail.com",
+            kindle_email="reader@kindle.com",
+            sender_password="app-pass",
+            delivery="smtp",
+            scheduled=True,
+            substack_session_cookie="private-cookie",
+        )
+        result = self.request("PATCH", "/settings", first, 200)
+        self.assertTrue(result["password_saved"])
+        self.assertNotIn("app-pass", json.dumps(result))
+        self.assertNotIn("private-cookie", json.dumps(store.jobs().scan()["Items"], default=str))
+        other = self.request("GET", "/settings", status=200, user="second")
+        self.assertFalse(other["password_saved"])
+        self.assertFalse(other["scheduled"])
+        self.assertEqual(other["delivery"], "preview")
+        self.request("PATCH", "/settings", {"revision": 1, "smtp_host": "localhost"}, 400)
+        self.request("PATCH", "/settings", {"revision": 1, "sender_email": "other@gmail.com"}, 400)
+        self.request("PATCH", "/settings", {"revision": 1, "days": 7}, 200)
+        self.assertEqual(
+            preferences.secrets("test", preferences.profile("test"))["sender_password"], "app-pass"
+        )
+        self.request("PATCH", "/settings", {"revision": 1, "days": 3}, 400)
+        self.request(
+            "PATCH", "/settings", {"revision": 2, "delivery": "preview", "sender_password": ""}, 200
+        )
+        self.assertNotIn(
+            "sender_password", preferences.secrets("test", preferences.profile("test"))
+        )
+
+    def test_invites_and_revocation(self):
+        from infra.identity.owner import authorize
+
+        os.environ.update(ACCESS="invited", GOOGLE_OWNER="owner@example.org")
+
+        def sign_in(user, address):
+            authorize(
+                {
+                    "triggerSource": "TokenGeneration_HostedAuth",
+                    "userName": "Google_123",
+                    "request": {
+                        "userAttributes": {"sub": user, "email_verified": "true", "email": address}
+                    },
+                },
+                None,
+            )
+
+        sign_in("test", "owner@example.org")
+        with self.assertRaises(ValueError):
+            sign_in("other", "new@example.org")
+        self.request("POST", "/invitations", {"email": "new@example.org"}, 200)
+        sign_in("other", "new@example.org")
+        self.request("POST", "/invitations", {"email": "third@example.org"}, 403, user="other")
+        self.assertNotIn("invitations", self.request("GET", "/settings", status=200, user="other"))
+        job = self.request(user="other")
+        self.request("POST", "/invitations", {"email": "new@example.org", "remove": True}, 200)
+        self.request("GET", status=403, user="other")
+        self.assertEqual(self.run_job(job["id"])["status"], "failed")
+
+    def test_each_reader_sends_only_using_their_own_profile(self):
+        os.environ["DELIVERY"] = "smtp"
+        for name in ("alice", "bob"):
+            self.request(
+                "PATCH",
+                "/settings",
+                dict(
+                    sender_email=name + "@gmail.com",
+                    kindle_email=name + "@kindle.com",
+                    sender_password=name + "-secret",
+                    delivery="smtp",
+                ),
+                200,
+                user=name,
+            )
+        with patch.object(worker.smtplib, "SMTP") as smtp:
+            server = smtp.return_value.__enter__.return_value
+            for name in ("alice", "bob"):
+                job = self.request(user=name)
+                self.assertEqual(self.run_job(job["id"])["status"], "sent")
+                server.login.assert_called_with(name + "@gmail.com", name + "-secret")
+                self.assertEqual(
+                    str(server.send_message.call_args.args[0]["To"]), name + "@kindle.com"
+                )
+                self.assertIsInstance(smtp.call_args.args[1], int)
+
+    def test_polling_is_optional_and_same_feed_is_independent(self):
+        os.environ["SCHEDULED"] = "yes"
+        for name in ("alice", "bob"):
+            self.request("POST", "/feeds", {"url": URL}, 201, user=name)
+        with patch.object(
+            poller,
+            "safe_http_get",
+            return_value=page(
+                b"<rss version='2.0'><channel><item><link>https://example.org/a</link></item></channel></rss>"
+            ),
+        ):
+            preferences.save("alice", {"scheduled": True})
+            poller.poll({}, None)
+            self.assertEqual(len(self.request("GET", status=200, user="alice")["jobs"]), 1)
+            self.assertEqual(self.request("GET", status=200, user="bob")["jobs"], [])
+            preferences.save("bob", {"scheduled": True})
+            poller.poll({}, None)
+            self.assertEqual(len(self.request("GET", status=200, user="bob")["jobs"]), 1)
+            self.assertEqual(len(self.request("GET", status=200, user="alice")["jobs"]), 1)

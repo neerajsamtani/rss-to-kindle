@@ -63,3 +63,29 @@ input::file-selector-button { padding: 8px; background: var(--paper); border: 1p
   #welcome p { margin-inline: auto; }
   #enter { max-width: 320px; }
 }
+
+#preferences .submit-card { margin: 14px 0 24px; }
+#preferences h2, #preferences summary { font: 500 24px Georgia, serif; letter-spacing: -.03em; }
+#preferences summary { cursor: pointer; }
+#preferences hr { border: 0; border-top: 1px solid var(--line); margin: 26px 0; }
+#preferences label { margin: 14px 0 6px; font-size: 13px; color: var(--ink); }
+#preferences .fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 18px; }
+#preferences :is(input:not([type=checkbox]), select, textarea) {
+  display: block; width: 100%; min-width: 0; padding: 11px 12px; border-radius: 8px;
+  border: 1px solid #bbc4bd; background: white; color: var(--ink); margin-top: 6px;
+  font: 400 15px/1.45 system-ui, sans-serif;
+}
+#preferences .input-row input { margin-top: 0; }
+#preferences input#days { display: inline-block; width: 78px; margin: 0 5px; }
+#preferences .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.toggle input { margin: 0; width: 18px; height: 18px; accent-color: var(--green); }
+#preferences [role=status] { color: var(--green); margin-bottom: 0; }
+#invited { list-style: none; padding: 0; }
+#invited li { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#invited button { width: auto; color: var(--red); }
+#reader, #cookie-status { overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  #preferences .fields { grid-template-columns: 1fr; }
+  #preferences .submit-card { padding: 18px; }
+  #preferences :is(input, textarea, select) { font-size: 16px; }
+}

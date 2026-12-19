@@ -1,4 +1,3 @@
-import json
 import os
 import smtplib
 import ssl
@@ -19,16 +18,7 @@ from ..extractor import (
 from ..fetcher import MAX_PDF_BYTES, HTTPStatusError, UnsafeURL, is_pdf
 from ..kindle import build_epub, epub_message
 from ..pdf import extract_pdf_article
-from . import store
-
-
-def settings() -> dict:
-    client = boto3.client("ssm")
-    try:
-        parameter = client.get_parameter(Name=os.environ["CONFIG"], WithDecryption=True)
-    except client.exceptions.ParameterNotFound:
-        return {}
-    return json.loads(parameter["Parameter"]["Value"])
+from . import access, preferences, store
 
 
 def prepare(job: dict, config: dict) -> tuple[str, bytes]:
@@ -37,11 +27,15 @@ def prepare(job: dict, config: dict) -> tuple[str, bytes]:
             store.update(job, status)
 
     if "original" in job:
-        original = store.get(job["original"])
+        original = store.owned(job["history"], job["original"])
+        if not original or original.get("expires", 0) <= time.time():
+            raise EmptyArticleError("The original book is unavailable.")
         obj = store.books().get_object(Bucket=os.environ["BUCKET"], Key=original["book"])
         return original["title"], obj["Body"].read()
     if "upload" in job:
-        obj = store.books().get_object(Bucket=os.environ["BUCKET"], Key="uploads/" + job["upload"])
+        obj = store.books().get_object(
+            Bucket=os.environ["BUCKET"], Key=f"uploads/{job['history']}/{job['upload']}"
+        )
         data = obj["Body"].read(MAX_PDF_BYTES + 1)
         if len(data) > MAX_PDF_BYTES or not is_pdf(data, ""):
             raise EmptyArticleError("Upload a valid PDF up to 50 MiB.")
@@ -68,7 +62,7 @@ def deliver(job: dict, config: dict, title: str, data: bytes) -> None:
             Content={"Raw": {"Data": raw}},
         )
     elif job["mode"] == "smtp":
-        with smtplib.SMTP(config["smtp_host"], config["smtp_port"], timeout=30) as server:
+        with smtplib.SMTP(config["smtp_host"], int(config["smtp_port"]), timeout=30) as server:
             server.starttls(context=ssl.create_default_context())
             server.login(sender, config["sender_password"])
             store.update(job, "sending")
@@ -79,12 +73,19 @@ def deliver(job: dict, config: dict, title: str, data: bytes) -> None:
 
 
 def process(job: dict) -> None:
-    if job["mode"] != os.environ["DELIVERY"]:
+    user = job["history"]
+    info = preferences.profile(user)
+    if (
+        user == "all"
+        or not access.member(user)
+        or job["mode"] != preferences.mode(info)
+        or job.get("revision", 0) != info.get("revision", 0)
+    ):
         store.update(job, "failed", error="Delivery mode changed. Submit a new request.")
         return
-    config = settings()
+    config = {**info, **preferences.secrets(user, info)}
     title, data = prepare(job, config)
-    key = f"books/{job['id']}.epub"
+    key = f"books/{user}/{job['id']}.epub"
     store.books().put_object(
         Bucket=os.environ["BUCKET"],
         Key=key,
@@ -96,6 +97,9 @@ def process(job: dict) -> None:
     if job["mode"] == "preview":
         store.update(job, "ready")
     else:
+        if not access.member(user) or preferences.profile(user) != info:
+            store.update(job, "failed", error="Settings changed before delivery.")
+            return
         deliver(job, config, title, data)
 
 

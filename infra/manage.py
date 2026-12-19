@@ -18,7 +18,7 @@ from botocore.exceptions import ClientError
 from dotenv import dotenv_values
 from PIL import Image, ImageDraw
 
-from rss_to_kindle.cloud import store
+from rss_to_kindle.cloud import preferences, store
 from rss_to_kindle.config import _parse_feeds
 
 CDK = ["npx", "--yes", "aws-cdk@2.1151.0"]
@@ -31,7 +31,7 @@ def outputs():
 
 @click.group()
 def main():
-    """Deploy and operate a single-owner RSS to Kindle stack."""
+    """Deploy and operate a multi-reader RSS to Kindle stack."""
 
 
 def targets() -> dict[str, str]:
@@ -162,8 +162,6 @@ def deploy(owner, delivery, schedule):
     if not region:
         raise click.ClickException("Set AWS_DEFAULT_REGION or configure the AWS profile region.")
     account = boto3.client("sts").get_caller_identity()["Account"]
-    if delivery != "preview":
-        check_config(delivery)
     try:
         boto3.client("cloudformation").describe_stacks(StackName="CDKToolkit")
     except ClientError as exc:
@@ -238,72 +236,61 @@ def invite(email):
     invite_owner(outputs()["UserPool"], email)
 
 
-def check_config(mode):
-    name = outputs()["ConfigPath"]
-    client = boto3.client("ssm")
-    try:
-        value = client.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
-    except client.exceptions.ParameterNotFound as exc:
-        raise click.ClickException("Run configure first.") from exc
-    settings = json.loads(value)
-    if (
-        not settings.get("sender_email")
-        or not settings.get("kindle_email")
-        or (mode == "smtp" and not settings.get("sender_password"))
-    ):
-        raise click.ClickException("Missing mail settings. Run configure first.")
-
-
 @main.command()
+@click.argument("user")
 @click.option("--env-file", type=click.Path(exists=True, path_type=Path), default=".env")
-@click.option("--smtp", is_flag=True, help="Also store the SMTP password.")
-def configure(env_file, smtp):
-    """Replace the worker's encrypted settings from a local file."""
+@click.option("--smtp", is_flag=True, help="Import SMTP credentials and opt this reader in.")
+def configure(user, env_file, smtp):
+    """Import a local file for one Cognito subject. Readers can use Settings instead."""
     config = dotenv_values(env_file, interpolate=False)
-    session = json.loads(config.get("SUBSTACK_SESSION_COOKIE") or "{}")
-    cookies = json.loads(config.get("SUBSTACK_CONNECT_COOKIES") or "{}")
-    settings = {
-        "kindle_email": config.get("KINDLE_EMAIL", ""),
-        "sender_email": config.get("SENDER_EMAIL", ""),
-        "substack_session_cookie": session.get("value", ""),
-        "substack_connect_cookies": {domain: entry["value"] for domain, entry in cookies.items()},
-    }
-    if smtp:
-        settings.update(
-            sender_password=config.get("SENDER_PASSWORD", ""),
-            smtp_host=config.get("SMTP_HOST") or "smtp.gmail.com",
-            smtp_port=int(config.get("SMTP_PORT") or 587),
-        )
-    value = json.dumps(settings)
-    if len(value.encode()) > 4096:
-        raise click.ClickException("Settings exceed 4 KiB. Remove unused Substack cookies.")
     stack = outputs()
-    boto3.client("ssm").put_parameter(
-        Name=stack["ConfigPath"], Type="SecureString", Value=value, Overwrite=True
+    os.environ.update(
+        CONFIG=stack["ConfigPath"],
+        JOBS=stack["JobsTable"],
+        DELIVERY=stack["DeliveryMode"],
+        SCHEDULED=stack["ScheduleEnabled"],
     )
-    # Share only display metadata. The API has no permission to read the SecureString.
-    expirations = [
-        int(entry["expires"]) for entry in [session, *cookies.values()] if entry.get("expires")
-    ]
-    recipient = settings["kindle_email"] or ""
-    masked = recipient[:1] + "…@" + recipient.split("@")[-1] if "@" in recipient else ""
-    boto3.resource("dynamodb").Table(stack["JobsTable"]).put_item(
-        Item={
-            "id": "settings",
-            "recipient": masked,
-            "cookies": bool(session or cookies),
-            "expiry": min(expirations, default=0),
-            "updated": store.now(),
-        }
+    cookies = json.loads(config.get("SUBSTACK_CONNECT_COOKIES") or "{}")
+    info = preferences.profile(user)
+    data = dict(
+        revision=int(info.get("revision", 0)),
+        kindle_email=config.get("KINDLE_EMAIL") or "",
+        sender_email=config.get("SENDER_EMAIL") or "",
+        substack_session_cookie=json.loads(config.get("SUBSTACK_SESSION_COOKIE") or "{}").get(
+            "value", ""
+        ),
+        substack_connect_cookies={domain: entry["value"] for domain, entry in cookies.items()},
+        delivery="smtp" if smtp else "preview",
     )
-    click.echo("Encrypted worker configuration replaced.")
+    if smtp:
+        data.update(
+            sender_password=config.get("SENDER_PASSWORD") or "",
+            smtp_host=config.get("SMTP_HOST") or "smtp.gmail.com",
+        )
+    try:
+        preferences.save(user, data)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if (
+        not smtp
+        and stack["DeliveryMode"] == "ses"
+        and data["kindle_email"]
+        and data["sender_email"]
+    ):
+        store.jobs().update_item(
+            Key={"id": "settings#" + user},
+            UpdateExpression="SET delivery=:ses",
+            ExpressionAttributeValues={":ses": "ses"},
+        )
+    click.echo("Imported settings for one reader.")
 
 
 @main.command()
+@click.argument("user")
 @click.option("--sent", type=click.Path(exists=True, path_type=Path))
 @click.option("--sqlite", type=click.Path(exists=True, path_type=Path))
 @click.option("--feeds-from", type=click.Path(exists=True, path_type=Path))
-def migrate(sent, sqlite, feeds_from):
+def migrate(user, sent, sqlite, feeds_from):
     """Import feed URLs and history without queueing old jobs."""
     stack = outputs()
     if stack["ScheduleEnabled"] != "no":
@@ -314,8 +301,8 @@ def migrate(sent, sqlite, feeds_from):
         for url, entry in json.loads(sent.read_text()).items():
             count += store.create(
                 dict(
-                    id=store.digest("live:rss:" + url),
-                    history="all",
+                    id=store.digest(user + ":live:rss:" + url),
+                    history=user,
                     source="rss",
                     status="sent",
                     url=url,
@@ -334,8 +321,8 @@ def migrate(sent, sqlite, feeds_from):
                     status = "interrupted"
                 count += store.create(
                     dict(
-                        id=store.digest("legacy:" + row["id"]),
-                        history="all",
+                        id=store.digest(user + ":legacy:" + row["id"]),
+                        history=user,
                         source="legacy",
                         status=status,
                         url=row["url"],
@@ -349,7 +336,7 @@ def migrate(sent, sqlite, feeds_from):
         for url in _parse_feeds(dotenv_values(feeds_from, interpolate=False).get("FEEDS") or ""):
             try:
                 table.put_item(
-                    Item=dict(id=store.digest(url), url=url, enabled=True),
+                    Item=dict(id=store.digest(user + ":" + url), owner=user, url=url, enabled=True),
                     ConditionExpression="attribute_not_exists(id)",
                 )
                 count += 1
@@ -362,8 +349,21 @@ def migrate(sent, sqlite, feeds_from):
 def smoke():
     """Check the public boundary and run a synthetic PDF through the preview pipeline."""
     stack = outputs()
-    if stack["DeliveryMode"] != "preview":
-        raise click.ClickException("Smoke tests require preview mode.")
+    user = "smoke-" + uuid.uuid4().hex
+    table = boto3.resource("dynamodb").Table(stack["JobsTable"])
+    # Synthetic IAM invocation only. No corresponding Cognito identity exists.
+    key = {"id": "member#" + user}
+    table.put_item(
+        Item={**key, "admin": True, "email": "smoke@example.invalid"},
+        ConditionExpression="attribute_not_exists(id)",
+    )
+    try:
+        smoke_preview(stack, user)
+    finally:
+        table.delete_item(Key=key)
+
+
+def smoke_preview(stack, user):
     client = boto3.client("lambda")
 
     def request(method, path, **body):
@@ -371,7 +371,7 @@ def smoke():
             "rawPath": path,
             "requestContext": {
                 "http": {"method": method},
-                "authorizer": {"jwt": {"claims": {"token_use": "access", "sub": "operator-smoke"}}},
+                "authorizer": {"jwt": {"claims": {"token_use": "access", "sub": user}}},
             },
             "body": json.dumps(body),
         }

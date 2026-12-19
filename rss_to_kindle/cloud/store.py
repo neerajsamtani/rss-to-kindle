@@ -1,4 +1,4 @@
-"""Single-owner jobs. The conditional insert is both the dedup record and the outbox."""
+"""Owner-scoped jobs. The conditional insert is both the dedup record and the outbox."""
 
 import hashlib
 import os
@@ -53,18 +53,27 @@ def create(item: dict) -> bool:
         return False
 
 
-def enqueue(source: str, key: str, **fields) -> dict:
-    mode = os.environ["DELIVERY"]
+def owned(user, job_id):
+    item = get(job_id)
+    return item if item and item.get("history") == user else None
+
+
+def enqueue(user: str, source: str, key: str, **fields) -> dict:
+    from . import preferences
+
+    profile = preferences.profile(user)
+    mode = preferences.mode(profile)
     # A preview must never suppress a later live RSS delivery.
     namespace = "preview" if mode == "preview" else "live"
-    job_id = digest(f"{namespace}:{source}:{key}")
+    job_id = digest(f"{user}:{namespace}:{source}:{key}")
     item = dict(
         id=job_id,
         source=source,
         mode=mode,
         status="queued",
         created=now(),
-        history="all",
+        history=user,
+        revision=profile.get("revision", 0),
         pending="yes",
         **fields,
     )
@@ -175,11 +184,18 @@ def update(job: dict, status: str, **fields) -> None:
     job.update(values)
 
 
-def all_feeds() -> list[dict]:
+def all_feeds(user=None) -> list[dict]:
     table = feeds()
-    page = table.scan(ConsistentRead=True)
-    items = page["Items"]
-    while "LastEvaluatedKey" in page:
-        page = table.scan(ExclusiveStartKey=page["LastEvaluatedKey"], ConsistentRead=True)
-        items.extend(page["Items"])
-    return items
+    if user is None:
+        read = table.scan
+        options = {"ConsistentRead": True}
+    else:
+        read = table.query
+        options = {"IndexName": "byOwner", "KeyConditionExpression": Key("owner").eq(user)}
+    items = []
+    while True:
+        page = read(**options)
+        items.extend(f for f in page["Items"] if f.get("owner"))
+        if "LastEvaluatedKey" not in page:
+            return items
+        options["ExclusiveStartKey"] = page["LastEvaluatedKey"]

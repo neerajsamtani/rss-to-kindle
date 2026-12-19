@@ -1,9 +1,9 @@
 # Deploy RSS to Kindle with AWS CDK
 
-This is a single-owner library. CloudFront serves a public sign-in page, and the HTTP API
-requires Cognito access tokens. Self-registration is disabled. In password mode, every invited user
-shares the library. Google mode restricts sign-in to one verified Google email address.
-Keep the existing Tailscale deployment if you need a network-private endpoint.
+CloudFront serves the public sign-in page. Cognito authenticates invited Google accounts.
+Each reader has a private library, feeds, upload paths, settings and delivery credentials.
+The administrator can manage invitations. AWS operators with infrastructure permissions
+can still access the underlying data. Keep the existing Tailscale deployment if you need a network-private endpoint.
 
 ## First deployment
 
@@ -16,7 +16,7 @@ export AWS_PROFILE=kindle
 export AWS_DEFAULT_REGION=us-east-2
 aws login --profile "$AWS_PROFILE"
 aws sts get-caller-identity
-./kindle-aws deploy
+./kindle-aws deploy --delivery smtp --schedule
 ```
 
 Replace `us-east-2` with your project's Region. For an IAM Identity Center profile, use
@@ -32,11 +32,27 @@ The Lambda ZIP uses Linux x86-64 dependencies built from the lockfile. Docker is
 2. In [Google Auth Platform](https://console.cloud.google.com/auth/clients/create), configure the app name and audience. For an external app in testing, add the owner as a test user.
 3. Create a **Web application** client. Add the exact callback URI printed by the command under **Authorized redirect URIs**. This URL ends in `/oauth2/idpresponse`.
 4. Enter the client ID and secret at the prompts. Use the primary email Google reports for the owner. The command updates the existing stack using masked CloudFormation parameters for the owner and secret. Keep these values out of Git and restrict administrative access to Cognito and Lambda.
-5. Open the CloudFront URL and choose **Continue with Google**. Cognito redirects directly to Google. A Lambda checks the verified email before registration and token issuance. Other Google accounts and password sign-ins are denied. Previously issued access tokens may remain valid until expiry.
+5. Open the CloudFront URL and choose **Continue with Google**. Cognito redirects directly to Google. A Lambda checks the verified email before registration and token issuance. The configured owner administers invitations. Only the owner and invited Google accounts can sign in. Previously issued access tokens may remain valid until expiry.
 
 The app uses authorization code flow with PKCE and holds its access token in session storage.
 Repeat the command to rotate the Google client credentials. Normal CDK deployments reuse
 the existing stack parameters. No Google credentials are needed in GitHub Actions.
+
+### Invite readers
+
+In **Settings → Invite readers**, enter a primary Google address and select **Add reader**.
+Use **Copy app link** to share the URL yourself. No invitation email is sent. If Google
+restricts your OAuth audience, also add the reader in Google Auth Platform's test users.
+The first Google sign-in creates a Cognito profile. The app supports 50 active invitations.
+Removing an address blocks sign-in, API access, queued deliveries and future feed checks.
+In-flight sends may finish. Existing signed links work until expiration. Revocation retains
+the reader’s data and credentials. Reinviting the same account restores access.
+
+The Cognito subject identifies each reader. The API ignores client-supplied identity,
+and the queue worker derives the reader from the stored job. Jobs without an owner and
+legacy global configuration are never assigned to a reader automatically. When upgrading,
+sign in again to initialize membership. Previously shared entries remain outside the new
+libraries. Use the import command below to bring in a local history for a specific person.
 
 ### Password sign-in without Google
 
@@ -48,9 +64,9 @@ temporary password to choose a new one. Skip this step when using Google.
 ```
 
 The console's CloudFormation **RssToKindle → Outputs** tab lists the site URL, API,
-user pool, table names and current mode. The deployment defaults to **preview**. It can
-fetch public articles, convert uploaded PDFs and download EPUBs without a mail account.
-The six-hour feed schedule is disabled. Manual feed checks work in every mode.
+user pool, table names and current mode. The command above enables SMTP and the six-hour scheduler at the
+stack level. Readers start with both options off. Omitting the flags deploys download-only
+mode with scheduling disabled. Manual feed checks work in either mode.
 
 ## Test before enabling mail
 
@@ -58,10 +74,10 @@ The six-hour feed schedule is disabled. Manual feed checks work in every mode.
 ./kindle-aws smoke
 ```
 
-The smoke test requires preview mode. It checks CloudFront configuration and rejection of
-anonymous API requests. It uses IAM to invoke the API Lambda directly with a synthetic owner
+The smoke test creates a temporary, download-only test profile. It checks CloudFront configuration and rejection of
+anonymous API requests. It uses IAM to invoke the API Lambda directly with a synthetic reader
 event, uploads a generated PDF through a signed form, waits for the queue worker and checks the
-downloaded EPUB ZIP. It leaves a sample in the library. Test interactive Cognito sign-in separately.
+downloaded EPUB ZIP. Its sample remains isolated from real readers. Test interactive Cognito sign-in separately.
 Never put presigned URLs, private feed URLs or tokens in logs or support tickets.
 
 For local verification without AWS credentials:
@@ -73,32 +89,35 @@ node --check infra/site/library.js
 npx --yes aws-cdk@2.1151.0 synth --quiet
 ```
 
-## Enable delivery
+## Configure delivery and feeds in the app
 
-1. Set `KINDLE_EMAIL` and `SENDER_EMAIL` in a local, ignored `.env`. Approve the sender
-   in Amazon's personal document settings. Optional Substack cookies use the CLI's existing JSON
-   format. Refresh them locally, then repeat the configuration command.
-2. For SMTP, include `SENDER_PASSWORD`, typically an app password. The default is Gmail
-   with STARTTLS on port 587. For SES, verify the sender in this region and obtain production
-   access if the recipient is unverified. SES uses the worker's role.
-3. Choose one pair of commands below. The first replaces the encrypted Parameter Store
-   SecureString at `/rss-to-kindle/config` in this account and region. The second redeploys.
-   Only the worker has access to the parameter. Keep the JSON under 4 KiB.
+1. In **Settings**, enter the Send to Kindle address. Approve your sender address in
+   Amazon's personal document settings. Choose your outgoing mail provider and enter
+   the sender address and a provider-issued app password. SMTP uses STARTTLS on port
+   587. Gmail, Yahoo, iCloud and Fastmail are supported.
+2. Enable **Send new books to my Kindle** and save. Leave this off to download only.
+   Changing the sender or server clears the previous password. Blank secret fields
+   keep saved values unless you use the removal checkboxes.
+3. Add subscriptions in **Feeds**. Enable six-hour monitoring in **Settings** if desired.
+   The lookback is 1–30 days. Manual checks use the same lookback. Undated posts are
+   included. A first delivery can send multiple books.
+4. Optional Substack access accepts a session cookie value and a JSON object mapping
+   custom publication domains to connect cookie values. New values replace saved values.
+   Keep total credentials under 4 KiB. Renew expired cookies in Settings.
 
-```sh
-# SMTP
-./kindle-aws configure --smtp
-./kindle-aws deploy --delivery smtp
+Only the API and worker need Parameter Store access to the per-reader SecureStrings.
+The settings API returns presence indicators and publication domains, never secret values.
+Parameter Store keeps version history. Clearing a field stops the app using that credential.
+Revoke credentials at the provider when retiring them.
 
-# Or SES
-./kindle-aws configure
-./kindle-aws deploy --delivery ses
-```
+Send a single article to test. **Sent** means the mail server accepted it.
+Check the device before retrying an **uncertain** result. Changing settings while work
+is queued can require resubmission. Manual retries can use the existing EPUB.
 
-Submit one article and verify that it reaches your Kindle. **Sent** means the mail server
-accepted it. An **uncertain** result requires checking your device before another send.
-The worker will never automatically resend after a possible acceptance. A saved EPUB can
-be downloaded or explicitly sent again without fetching its source.
+For an optional operator import, run `./kindle-aws configure COGNITO_SUB --smtp` using
+a local ignored `.env` after deploying SMTP. SES remains an operator-managed alternative
+requiring SES identities, a deployment with `--delivery ses` and the import without
+`--smtp`. The web app cannot select arbitrary SES identities.
 
 ## Migrate and schedule feeds
 
@@ -109,13 +128,13 @@ of the web SQLite database. The CLI on your laptop may have a different history.
 Each migration flag is optional and reruns skip existing records.
 
 ```sh
-./kindle-aws migrate \
+./kindle-aws migrate COGNITO_SUB \
   --sent /path/to/sent.json --sqlite /path/to/jobs.sqlite3 --feeds-from .env
 ./kindle-aws deploy --delivery smtp --schedule
 ```
 
 Alternatively, manage feeds in the web app. **Check now** and scheduled checks include
-the past three days and undated entries. A first live poll without imported history may
+the configured lookback and undated entries. A first live poll without imported history may
 send many books. Preview jobs never suppress live RSS delivery. Imported jobs never run.
 The job table also holds the per-URL RSS deduplication records. Failed jobs can be
 resubmitted manually. Changing modes with queued jobs marks mismatched jobs failed.
@@ -124,7 +143,7 @@ resubmitted manually. Changing modes with queued jobs marks mismatched jobs fail
 to preview with scheduled polling off. An optional GitHub Actions workflow supports manual
 deployments from main after local bootstrap. Configure the protected `aws` environment
 with `AWS_REGION` and `AWS_DEPLOY_ROLE_ARN` variables and an OIDC role restricted to this
-repository and environment. Configure mail first. CI does not read mail secrets.
+repository and environment. CI does not read mail secrets.
 
 ## Operations and teardown
 
@@ -141,7 +160,7 @@ repository and environment. Configure mail first. CI does not read mail secrets.
 - This creates billable resources. Check AWS Billing for actual usage. To remove the
   running app, use `npx --yes aws-cdk@2.1151.0 destroy RssToKindle`. This deletes the
   Cognito pool and static site. The two DynamoDB tables, private book bucket, optional
-  SSM parameter and shared CDK bootstrap resources remain. Review them separately before
+  per-reader SSM parameters and shared CDK bootstrap resources remain. Review them separately before
   deleting any data. A new deployment creates fresh tables and a new bucket.
 
 ## Optional deployment role, alerts and Lambda pause
@@ -193,7 +212,7 @@ For each session, sign in as the trusted operator.
 ```sh
 aws login --profile kindle
 aws sts get-caller-identity --profile kindle-deploy
-AWS_PROFILE=kindle-deploy ./kindle-aws deploy
+AWS_PROFILE=kindle-deploy ./kindle-aws deploy --delivery smtp --schedule
 ```
 
 The deployment role can assume the regional CDK deployment, asset publishing and lookup

@@ -1,4 +1,4 @@
-"""CDK stack for one private reading library per AWS account and region."""
+"""CDK stack for private, per-reader libraries."""
 
 import os
 from pathlib import Path
@@ -64,13 +64,14 @@ class KindleStack(cdk.Stack):
             "UseGoogle",
             expression=cdk.Fn.condition_not(cdk.Fn.condition_equals(google_id, "")),
         )
+        access = cdk.Fn.condition_if(google.logical_id, "invited", "local").to_string()
         identity = fn.Function(
             self,
             "OwnerCheck",
             code=fn.Code.from_asset("infra/identity", exclude=["__pycache__", "*.pyc"]),
             runtime=fn.Runtime.PYTHON_3_12,
             handler="owner.authorize",
-            environment={"GOOGLE_OWNER": owner.value_as_string},
+            environment={"GOOGLE_OWNER": owner.value_as_string, "ACCESS": access},
             log_group=logs.LogGroup(
                 self,
                 "IdentityLogs",
@@ -160,6 +161,20 @@ class KindleStack(cdk.Stack):
             )
 
         jobs, feeds = table("Jobs"), table("Feeds")
+        identity.add_environment("JOBS", jobs.table_name)
+        identity.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem", "dynamodb:PutItem"],
+                resources=[jobs.table_arn],
+                conditions={
+                    "ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["invitations", "member#*"]}
+                },
+            )
+        )
+        feeds.add_global_secondary_index(
+            index_name="byOwner",
+            partition_key=db.Attribute(name="owner", type=db.AttributeType.STRING),
+        )
         jobs.add_global_secondary_index(
             index_name="history",
             partition_key=db.Attribute(name="history", type=db.AttributeType.STRING),
@@ -199,7 +214,13 @@ class KindleStack(cdk.Stack):
                 memory_size=memory,
                 log_group=group,
                 ephemeral_storage_size=cdk.Size.gibibytes(2) if name == "Worker" else None,
-                environment={"JOBS": jobs.table_name, "DELIVERY": mode, **env},
+                environment={
+                    "JOBS": jobs.table_name,
+                    "ACCESS": access,
+                    "DELIVERY": mode,
+                    "SCHEDULED": scheduled,
+                    **env,
+                },
             )
             jobs.grant_read_write_data(func)
             return func
@@ -213,7 +234,9 @@ class KindleStack(cdk.Stack):
         worker.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["ssm:GetParameter"],
-                resources=[self.format_arn(service="ssm", resource="parameter" + param)],
+                resources=[
+                    self.format_arn(service="ssm", resource="parameter" + param + "/users/*")
+                ],
             )
         )
         if mode == "ses":
@@ -238,7 +261,15 @@ class KindleStack(cdk.Stack):
             QUEUE=queue.queue_url,
             BUCKET=books.bucket_name,
             POLLER=poller.function_name,
-            SCHEDULED=scheduled,
+            CONFIG=param,
+        )
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["ssm:GetParameter", "ssm:PutParameter"],
+                resources=[
+                    self.format_arn(service="ssm", resource="parameter" + param + "/users/*")
+                ],
+            )
         )
         for func in (api_fn, poller, recovery):
             queue.grant_send_messages(func)
@@ -343,6 +374,7 @@ class KindleStack(cdk.Stack):
             ApiFunction=api_fn.function_name,
             BooksBucket=books.bucket_name,
             ConfigPath=param,
+            AccessMode=access,
             DeliveryMode=mode,
             ScheduleEnabled=scheduled,
         ).items():

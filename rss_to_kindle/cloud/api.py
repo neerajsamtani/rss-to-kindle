@@ -11,7 +11,7 @@ import boto3
 from boto3.dynamodb.conditions import Key
 
 from ..fetcher import MAX_PDF_BYTES
-from . import store
+from . import access, preferences, store
 
 
 def public(job: dict) -> dict:
@@ -44,42 +44,49 @@ def identifier(value) -> str:
     return value
 
 
-def route(method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
+def route(user, member, method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
     bucket = os.environ["BUCKET"]
     if path == "/jobs" and method == "GET":
         options = {}
         if "cursor" in query:
-            previous = store.get(identifier(query["cursor"]))
+            previous = store.owned(user, identifier(query["cursor"]))
             if previous:
                 options["ExclusiveStartKey"] = {
                     k: previous[k] for k in ("id", "history", "created")
                 }
         page = store.jobs().query(
             IndexName="history",
-            KeyConditionExpression=Key("history").eq("all"),
+            KeyConditionExpression=Key("history").eq(user),
             ScanIndexForward=False,
             Limit=30,
             **options,
         )
+        info = preferences.profile(user)
         return 200, {
             "jobs": [public(item) for item in page["Items"]],
             "cursor": page.get("LastEvaluatedKey", {}).get("id"),
-            "mode": os.environ["DELIVERY"],
-            "scheduled": os.environ["SCHEDULED"] == "yes",
+            "mode": preferences.mode(info),
+            "scheduled": preferences.scheduled(info),
         }
-    if path == "/settings" and method == "GET":
-        info = store.get("settings") or {}
-        return 200, {
-            "recipient": info.get("recipient", ""),
-            "cookies": info.get("cookies", False),
-            "expiry": int(info.get("expiry", 0)),
-            "updated": info.get("updated"),
-        }
+    if path == "/settings" and method in ("GET", "PATCH"):
+        info = (
+            preferences.save(user, data)
+            if method == "PATCH"
+            else preferences.public(preferences.profile(user))
+        )
+        if member.get("admin"):
+            info["invitations"] = access.invitations()
+        info["email"] = member.get("email", "")
+        return 200, info
+    if path == "/invitations" and method == "POST":
+        if not member.get("admin"):
+            return 403, {"error": "Only the owner can manage invitations."}
+        return 200, {"invitations": access.change(data)}
     if path == "/uploads" and method == "POST":
         upload = uuid.uuid4().hex
         post = store.books().generate_presigned_post(
             Bucket=bucket,
-            Key="uploads/" + upload,
+            Key=f"uploads/{user}/{upload}",
             ExpiresIn=300,
             Conditions=[["content-length-range", 1, MAX_PDF_BYTES]],
         )
@@ -88,17 +95,17 @@ def route(method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
         key = identifier(data.get("request_id"))
         if "upload" in data:
             upload = identifier(data["upload"])
-            item = store.enqueue("upload", key, upload=upload)
+            item = store.enqueue(user, "upload", key, upload=upload)
         elif "original" in data:
-            original = store.get(identifier(data["original"]))
+            original = store.owned(user, identifier(data["original"]))
             if not original or not public(original)["downloadable"]:
                 return 404, {"error": "This book is no longer available."}
-            item = store.enqueue("resend", key, original=original["id"])
+            item = store.enqueue(user, "resend", key, original=original["id"])
         else:
-            item = store.enqueue("manual", key, url=url(data))
+            item = store.enqueue(user, "manual", key, url=url(data))
         return 202, public(item)
     if path.startswith("/jobs/") and method == "GET":
-        item = store.get(identifier(path.removeprefix("/jobs/")))
+        item = store.owned(user, identifier(path.removeprefix("/jobs/")))
         if item:
             result = public(item)
             if result["downloadable"]:
@@ -107,10 +114,15 @@ def route(method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
                 )
             return 200, result
     if path == "/feeds" and method == "GET":
-        return 200, {"feeds": store.all_feeds()}
+        return 200, {"feeds": store.all_feeds(user)}
     if path == "/feeds" and method == "POST":
         address = url(data)
-        item = {"id": store.digest(address), "url": address, "enabled": True}
+        item = {
+            "id": store.digest(user + ":" + address),
+            "owner": user,
+            "url": address,
+            "enabled": True,
+        }
         table = store.feeds()
         try:
             table.put_item(Item=item, ConditionExpression="attribute_not_exists(id)")
@@ -120,16 +132,24 @@ def route(method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
     if path.startswith("/feeds/"):
         key = {"id": identifier(path.removeprefix("/feeds/"))}
         table = store.feeds()
+        feed = table.get_item(Key=key, ConsistentRead=True).get("Item")
+        if not feed or feed.get("owner") != user:
+            return 404, {"error": "Feed not found."}
+        condition = {
+            "ConditionExpression": "#o=:owner",
+            "ExpressionAttributeNames": {"#o": "owner"},
+            "ExpressionAttributeValues": {":owner": user},
+        }
         if method == "DELETE":
-            table.delete_item(Key=key)
+            table.delete_item(Key=key, **condition)
             return 200, {}
         if method == "PATCH" and isinstance(data.get("enabled"), bool):
             try:
+                condition["ExpressionAttributeValues"][":state"] = data["enabled"]
                 table.update_item(
                     Key=key,
-                    ConditionExpression="attribute_exists(id)",
+                    **condition,
                     UpdateExpression="SET enabled=:state",
-                    ExpressionAttributeValues={":state": data["enabled"]},
                 )
                 return 200, {}
             except table.meta.client.exceptions.ConditionalCheckFailedException:
@@ -138,7 +158,7 @@ def route(method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
             boto3.client("lambda").invoke(
                 FunctionName=os.environ["POLLER"],
                 InvocationType="Event",
-                Payload=json.dumps({"feed_id": key["id"]}).encode(),
+                Payload=json.dumps({"feed_id": key["id"], "owner": user}).encode(),
             )
             return 202, {}
     return 404, {"error": "Resource not found."}
@@ -149,6 +169,10 @@ def api(event, context) -> dict:
     claims = request.get("authorizer", {}).get("jwt", {}).get("claims", {})
     if claims.get("token_use") != "access" or not claims.get("sub"):
         return {"statusCode": 403, "body": "{}"}
+    user = claims["sub"]
+    member = access.member(user)
+    if not member:
+        return {"statusCode": 403, "body": "{}"}
     try:
         raw = event.get("body") or "{}"
         if len(raw) > 8192 or event.get("isBase64Encoded"):
@@ -157,6 +181,8 @@ def api(event, context) -> dict:
         if not isinstance(data, dict):
             raise ValueError("Expected a JSON object.")
         status, result = route(
+            user,
+            member,
             request["http"]["method"],
             event["rawPath"],
             data,

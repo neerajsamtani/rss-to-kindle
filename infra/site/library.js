@@ -53,7 +53,7 @@ async function authenticate() {
     if (!params.has("code")) {
       storage.removeItem("verifier");
       throw Error(config.provider === "Google"
-        ? "Sign-in didn’t finish. Try again with the Google account that owns this library."
+        ? "Sign-in didn’t finish. Try again with your invited Google account."
         : "Sign-in was interrupted. Please try again.");
     }
     const response = await fetch(config.login + "/oauth2/token", {
@@ -152,38 +152,121 @@ function card(item) {
   return row;
 }
 
+let profile;
+
+function showReaders(emails) {
+  $("members").hidden = !emails;
+  $("invited").replaceChildren();
+  for (const email of emails || []) {
+    const row = node("li", email, "");
+    const remove = node("button", "Remove", "quiet");
+    action(remove, async () => {
+      if (!confirm("Remove access for " + email + "?")) return;
+      const result = await api("/invitations", "POST", {email, remove:true});
+      showReaders(result.invitations);
+      $("invite-result").textContent = "Access removed.";
+    });
+    row.append(remove);
+    $("invited").append(row);
+  }
+}
+
+function showSettings(info) {
+  profile = info;
+  $("profile").reset();
+  $("reader").textContent = info.email || "Your account";
+  $("sender").disabled = $("kindle").disabled = info.delivery === "ses";
+  $("kindle").value = info.kindle_email;
+  $("sender").value = info.sender_email;
+  $("server").replaceChildren(...info.servers.map(host => new Option(host, host)));
+  $("server").value = info.smtp_host;
+  $("password").placeholder = info.password_saved ? "Saved · leave blank to keep" : "App password";
+  $("forget-mail").hidden = !info.password_saved;
+  $("delivery").checked = info.delivery !== "preview";
+  $("delivery").disabled = !info.can_send;
+  $("automatic").checked = info.scheduled;
+  $("automatic").disabled = !info.can_schedule;
+  $("days").value = info.days;
+  $("cookie-status").textContent = (info.cookies ? "Session saved." : "No session saved.") +
+    (info.connected.length ? " Connected sites · " + info.connected.join(", ") : "");
+  $("saved").textContent = "";
+  $("invite-result").textContent = "";
+  showReaders(info.invitations);
+}
+
+action($("profile"), async () => {
+  $("saved").textContent = "Saving…";
+  try {
+    const data = {
+      revision: profile.revision, kindle_email: $("kindle").value.trim(),
+      sender_email: $("sender").value.trim(), smtp_host: $("server").value,
+      scheduled: $("automatic").checked, days: Number($("days").value)
+    };
+    if (profile.can_send) data.delivery = $("delivery").checked ? "smtp" : "preview";
+    if ($("password").value) data.sender_password = $("password").value;
+    if ($("clear-password").checked) data.sender_password = "";
+    if ($("clear-cookies").checked) {
+      data.substack_session_cookie = "";
+      data.substack_connect_cookies = {};
+    } else {
+      if ($("session-cookie").value) data.substack_session_cookie = $("session-cookie").value;
+      if ($("connections").value.trim()) {
+        try { data.substack_connect_cookies = JSON.parse($("connections").value); }
+        catch { throw Error("Enter publication cookies as a JSON object."); }
+      }
+    }
+    const info = await api("/settings", "PATCH", data);
+    showSettings(info);
+    updateMode(info.delivery, info.scheduled);
+    $("saved").textContent = "Settings saved.";
+  } catch (error) { $("saved").textContent = error.message; }
+}, "submit");
+
+action($("invite-form"), async () => {
+  const email = $("invite-email").value.trim();
+  try {
+    const result = await api("/invitations", "POST", {email});
+    showReaders(result.invitations);
+    $("invite-form").reset();
+    $("invite-result").textContent = "Access granted. Share the app link with " + email + ".";
+  } catch (error) { $("invite-result").textContent = error.message; }
+}, "submit");
+action($("copy-link"), async () => {
+  await navigator.clipboard.writeText(redirect);
+  $("invite-result").textContent = "App link copied.";
+});
+
+function updateMode(currentMode, scheduled) {
+  mode = currentMode;
+  $("mode").textContent = mode === "preview" ? "Downloads only" : "Kindle delivery";
+  $("description").textContent = mode === "preview"
+    ? "Books are available for 30 days. Enable email delivery in Settings."
+    : "New books are emailed to your Kindle and available here for 30 days.";
+  $("send").textContent = mode === "preview" ? "Create EPUB" : "Send to Kindle";
+  $("schedule").textContent = scheduled ?
+    "Active feeds are checked every six hours." : "Use Check now or turn on automatic checks in Settings.";
+}
+
 async function refresh(older = false) {
   clearTimeout(timer);
   const current = ++generation;
   const settings = section === "settings";
   $("rows").hidden = settings;
-  $("preferences").hidden = !settings;
+  $("composer").hidden = settings;
+  $("preferences").hidden = true;
+  $("profile").reset();
   $("more").hidden = true;
   if (settings) {
     const info = await api("/settings");
     if (current !== generation) return;
-    $("destination").textContent = info.recipient ? "Kindle address · " + info.recipient :
-      "No Kindle address configured.";
-    $("polling").textContent = $("schedule").textContent;
-    $("cookies").textContent = !info.cookies ? "No Substack cookies configured." :
-      info.expiry ? "Earliest Substack cookie expiry · " + new Date(info.expiry * 1000).toLocaleDateString() :
-      "Substack cookies configured. Expiry date unknown.";
-    $("cookies").classList.toggle("detail-error", Boolean(info.expiry && info.expiry * 1000 < Date.now() + 7 * 86400000));
+    showSettings(info);
+    $("preferences").hidden = false;
     return;
   }
   const feeds = section === "feeds";
   const page = await api(feeds ? "/feeds" : "/jobs" + (older ? "?cursor=" + cursor : ""));
   if (current !== generation) return;
-  if (!feeds) {
-    mode = page.mode;
-    $("mode").textContent = mode === "preview" ? "Preview mode" : "Delivery via " + mode;
-    $("description").textContent = mode === "preview"
-      ? "Books are available for 30 days. Email is off."
-      : "New books are emailed to your Kindle and available here for 30 days.";
-    $("send").textContent = mode === "preview" ? "Create EPUB" : "Send to Kindle";
-    $("schedule").textContent = page.scheduled ?
-      "Active feeds are checked every six hours." : "Automatic checks are off. Use Check now to run a feed.";
-  }
+  if (!feeds) updateMode(page.mode, page.scheduled);
   items = older ? items.concat(page.jobs) : page.feeds || page.jobs;
   cursor = page.cursor;
   const shown = section === "library" ? items.filter(item => item.downloadable) : items;
