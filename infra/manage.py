@@ -3,23 +3,17 @@
 import json
 import os
 import secrets
-import sqlite3
 import subprocess
 import time
 import uuid
 from io import BytesIO
-from pathlib import Path
 from zipfile import ZipFile
 
 import boto3
 import click
 import httpx
 from botocore.exceptions import ClientError
-from dotenv import dotenv_values
 from PIL import Image, ImageDraw
-
-from rss_to_kindle.cloud import preferences, store
-from rss_to_kindle.config import _parse_feeds
 
 CDK = ["npx", "--yes", "aws-cdk@2.1151.0"]
 
@@ -32,26 +26,6 @@ def outputs():
 @click.group()
 def main():
     """Deploy and operate a multi-reader RSS to Kindle stack."""
-
-
-def targets() -> dict[str, str]:
-    pages = boto3.client("cloudformation").get_paginator("list_stack_resources")
-    resources = list(pages.paginate(StackName="RssToKindle").search("StackResourceSummaries[]"))
-    names = {}
-    for key in ("Worker", "Poller", "ApiHandler", "Recovery"):
-        (name,) = [
-            r["PhysicalResourceId"]
-            for r in resources
-            if r["ResourceType"] == "AWS::Lambda::Function"
-            and r["LogicalResourceId"].startswith(key)
-        ]
-        names[key + "Function"] = name
-    (mapping,) = [
-        r["PhysicalResourceId"]
-        for r in resources
-        if r["ResourceType"] == "AWS::Lambda::EventSourceMapping"
-    ]
-    return dict(names, QueueMapping=mapping)
 
 
 def operator_arn(user: str | None) -> str:
@@ -69,22 +43,20 @@ def operator_arn(user: str | None) -> str:
 
 
 @main.command()
-@click.option("--email", required=True)
 @click.option("--operator", help="Trusted IAM user name. Defaults to the signed-in user or role.")
 @click.option("--github-repo", required=True, help="Trusted GitHub owner/repository.")
-def operations(email, operator, github_repo):
-    """Deploy cost controls and trust this repository's AWS deployment workflow."""
+def operations(operator, github_repo):
+    """Trust this repository's AWS deployment workflow."""
     repo = json.loads(
         subprocess.check_output(
             ["gh", "repo", "view", github_repo, "--json", "nameWithOwner"], text=True
         )
     )
-    params = targets()
+    params = {}
     params["GitHubRepository"] = repo["nameWithOwner"]
     params["GitHubRepositoryId"] = subprocess.check_output(
         ["gh", "api", "repos/" + repo["nameWithOwner"], "--jq", ".id"], text=True
     ).strip()
-    params["NotifyEmail"] = email
     params["OperatorArn"] = operator_arn(operator)
     cmd = [
         *CDK,
@@ -99,65 +71,8 @@ def operations(email, operator, github_repo):
 
 
 @main.command()
-def resume():
-    """Restore default concurrency after the monthly spend has reset."""
-    from decimal import Decimal
-
-    budget = boto3.client("budgets", region_name="us-east-1").describe_budget(
-        AccountId=boto3.client("sts").get_caller_identity()["Account"],
-        BudgetName="RssToKindle-monthly",
-    )["Budget"]
-    if budget.get("HealthStatus", {}).get("Status") != "HEALTHY" or Decimal(
-        budget["CalculatedSpend"]["ActualSpend"]["Amount"]
-    ) >= Decimal(budget["BudgetLimit"]["Amount"]):
-        raise click.ClickException("Budget is unhealthy or still at its limit.")
-    app = targets()
-    mapping = app.pop("QueueMapping")
-    client = boto3.client("lambda")
-    for name in app.values():
-        if (
-            client.get_function_concurrency(FunctionName=name).get("ReservedConcurrentExecutions")
-            == 0
-        ):
-            client.delete_function_concurrency(FunctionName=name)
-    state = client.get_event_source_mapping(UUID=mapping)["State"]
-    if state == "Disabled":
-        client.update_event_source_mapping(UUID=mapping, Enabled=True)
-    elif state not in ("Enabled", "Enabling"):
-        raise click.ClickException("Queue mapping is changing. Retry resume shortly.")
-    click.echo("Application concurrency restored and queue enabled.")
-
-
-def invite_owner(pool: str, email: str) -> None:
-    client = boto3.client("cognito-idp")
-    users = client.list_users(UserPoolId=pool)["Users"]
-    if users:
-        if any(
-            attr["Name"] == "email" and attr["Value"] == email
-            for u in users
-            for attr in u["Attributes"]
-        ):
-            click.echo("Owner already invited.")
-            return
-        raise click.ClickException("This library already has an owner.")
-    client.admin_create_user(
-        UserPoolId=pool,
-        Username=email,
-        DesiredDeliveryMediums=["EMAIL"],
-        UserAttributes=[
-            {"Name": "email", "Value": email},
-            {"Name": "email_verified", "Value": "true"},
-        ],
-    )
-    click.echo("Cognito sent a temporary password to the owner.")
-
-
-@main.command()
-@click.option("--owner", help="Send a Cognito invitation to this email address.")
-@click.option("--delivery", type=click.Choice(["preview", "ses", "smtp"]), default="preview")
-@click.option("--schedule/--no-schedule", default=False)
-def deploy(owner, delivery, schedule):
-    """Bootstrap when necessary and deploy. Safe defaults on every run."""
+def deploy():
+    """Bootstrap if necessary and deploy without changing reader preferences."""
     region = boto3.session.Session().region_name
     if not region:
         raise click.ClickException("Set AWS_DEFAULT_REGION or configure the AWS profile region.")
@@ -169,21 +84,15 @@ def deploy(owner, delivery, schedule):
             raise
         subprocess.run([*CDK, "bootstrap", f"aws://{account}/{region}"], check=True)
     subprocess.run(
-        [
-            *CDK,
-            "deploy",
-            "-c",
-            "delivery=" + delivery,
-            "-c",
-            "schedule=" + ("yes" if schedule else "no"),
-        ],
+        [*CDK, "deploy", "--previous-parameters"],
         check=True,
         env={**os.environ, "AWS_REGION": region},
     )
     result = outputs()
-    if owner:
-        invite_owner(result["UserPool"], owner)
     click.echo(result["SiteUrl"])
+    if result["AccessMode"] != "invited":
+        click.echo("Finish setup with ./kindle-aws google YOUR_EMAIL")
+        click.echo("Authorized redirect URI: " + result["GoogleCallback"])
 
 
 def configure_google(owner, client_id, secret):
@@ -227,122 +136,6 @@ def google(owner):
     secret = click.prompt("Google client secret", hide_input=True)
     configure_google(owner.strip(), client_id.strip(), secret.strip())
     click.echo("Google sign-in enabled.")
-
-
-@main.command()
-@click.argument("email")
-def invite(email):
-    """Email the first owner a temporary login."""
-    invite_owner(outputs()["UserPool"], email)
-
-
-@main.command()
-@click.argument("user")
-@click.option("--env-file", type=click.Path(exists=True, path_type=Path), default=".env")
-@click.option("--smtp", is_flag=True, help="Import SMTP credentials and opt this reader in.")
-def configure(user, env_file, smtp):
-    """Import a local file for one Cognito subject. Readers can use Settings instead."""
-    config = dotenv_values(env_file, interpolate=False)
-    stack = outputs()
-    os.environ.update(
-        CONFIG=stack["ConfigPath"],
-        JOBS=stack["JobsTable"],
-        DELIVERY=stack["DeliveryMode"],
-        SCHEDULED=stack["ScheduleEnabled"],
-    )
-    cookies = json.loads(config.get("SUBSTACK_CONNECT_COOKIES") or "{}")
-    info = preferences.profile(user)
-    data = dict(
-        revision=int(info.get("revision", 0)),
-        kindle_email=config.get("KINDLE_EMAIL") or "",
-        sender_email=config.get("SENDER_EMAIL") or "",
-        substack_session_cookie=json.loads(config.get("SUBSTACK_SESSION_COOKIE") or "{}").get(
-            "value", ""
-        ),
-        substack_connect_cookies={domain: entry["value"] for domain, entry in cookies.items()},
-        delivery="smtp" if smtp else "preview",
-    )
-    if smtp:
-        data.update(
-            sender_password=config.get("SENDER_PASSWORD") or "",
-            smtp_host=config.get("SMTP_HOST") or "smtp.gmail.com",
-        )
-    try:
-        preferences.save(user, data)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-    if (
-        not smtp
-        and stack["DeliveryMode"] == "ses"
-        and data["kindle_email"]
-        and data["sender_email"]
-    ):
-        store.jobs().update_item(
-            Key={"id": "settings#" + user},
-            UpdateExpression="SET delivery=:ses",
-            ExpressionAttributeValues={":ses": "ses"},
-        )
-    click.echo("Imported settings for one reader.")
-
-
-@main.command()
-@click.argument("user")
-@click.option("--sent", type=click.Path(exists=True, path_type=Path))
-@click.option("--sqlite", type=click.Path(exists=True, path_type=Path))
-@click.option("--feeds-from", type=click.Path(exists=True, path_type=Path))
-def migrate(user, sent, sqlite, feeds_from):
-    """Import feed URLs and history without queueing old jobs."""
-    stack = outputs()
-    if stack["ScheduleEnabled"] != "no":
-        raise click.ClickException("Disable the schedule before migration.")
-    os.environ.update(JOBS=stack["JobsTable"], FEEDS_TABLE=stack["FeedsTable"])
-    count = 0
-    if sent:
-        for url, entry in json.loads(sent.read_text()).items():
-            count += store.create(
-                dict(
-                    id=store.digest(user + ":live:rss:" + url),
-                    history=user,
-                    source="rss",
-                    status="sent",
-                    url=url,
-                    title=entry.get("title") or url,
-                    created=entry.get("sent_at") or store.now(),
-                )
-            )
-    if sqlite:
-        with sqlite3.connect(sqlite.resolve().as_uri() + "?mode=ro", uri=True) as conn:
-            conn.row_factory = sqlite3.Row
-            for row in conn.execute("SELECT * FROM jobs"):
-                status = row["status"]
-                if status == "sending":
-                    status = "uncertain"
-                elif status not in ("sent", "failed", "interrupted"):
-                    status = "interrupted"
-                count += store.create(
-                    dict(
-                        id=store.digest(user + ":legacy:" + row["id"]),
-                        history=user,
-                        source="legacy",
-                        status=status,
-                        url=row["url"],
-                        title=row["title"] or row["url"],
-                        created=row["created_at"],
-                        error=row["error"] or "",
-                    )
-                )
-    if feeds_from:
-        table = store.feeds()
-        for url in _parse_feeds(dotenv_values(feeds_from, interpolate=False).get("FEEDS") or ""):
-            try:
-                table.put_item(
-                    Item=dict(id=store.digest(user + ":" + url), owner=user, url=url, enabled=True),
-                    ConditionExpression="attribute_not_exists(id)",
-                )
-                count += 1
-            except table.meta.client.exceptions.ConditionalCheckFailedException:
-                continue
-    click.echo(f"Imported {count} new records.")
 
 
 @main.command()
@@ -408,7 +201,7 @@ def smoke_preview(stack, user):
         authorize = web.get(
             settings["login"] + "/oauth2/authorize",
             params={
-                **({"identity_provider": "Google"} if settings.get("provider") == "Google" else {}),
+                "identity_provider": "Google",
                 "response_type": "code",
                 "scope": "openid",
                 "client_id": settings["client"],
@@ -417,19 +210,16 @@ def smoke_preview(stack, user):
                 "code_challenge_method": "S256",
                 "code_challenge": secrets.token_urlsafe(32),
             },
-            follow_redirects=settings.get("provider") != "Google",
+            follow_redirects=False,
         )
-        if settings.get("provider") == "Google":
-            destination = httpx.URL(authorize.headers.get("location", ""))
-            if (
-                not authorize.is_redirect
-                or destination.scheme != "https"
-                or destination.host != "accounts.google.com"
-                or destination.params.get("redirect_uri") != stack["GoogleCallback"]
-            ):
-                raise click.ClickException("Cognito did not redirect to Google.")
-        elif not authorize.is_success or authorize.url.path != "/login":
-            raise click.ClickException("Cognito did not present the sign-in page.")
+        destination = httpx.URL(authorize.headers.get("location", ""))
+        if (
+            not authorize.is_redirect
+            or destination.scheme != "https"
+            or destination.host != "accounts.google.com"
+            or destination.params.get("redirect_uri") != stack["GoogleCallback"]
+        ):
+            raise click.ClickException("Cognito did not redirect to Google.")
         click.echo(
             "CloudFront assets, sign-in redirect, API preflight and anonymous rejection passed."
         )

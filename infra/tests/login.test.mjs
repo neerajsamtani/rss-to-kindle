@@ -11,7 +11,7 @@ async function load(provider, search = "", respond) {
   function getElementById(id) {
     if (!elements.has(id)) elements.set(id, {
       hidden: true, value: "", checked: false,
-      reset() {}, replaceChildren() {}, setAttribute() {},
+      append() {}, reset() {}, replaceChildren(...rows) { this.rows = rows; }, setAttribute() {}, focus() {},
       addEventListener(type, handler) { this[type] = handler; },
       removeAttribute(attr) { delete this[attr]; }
     });
@@ -27,10 +27,10 @@ async function load(provider, search = "", respond) {
   };
   const calls = [];
   const context = vm.createContext({
-    document: { getElementById, querySelectorAll: () => [] },
+    document: { getElementById, querySelectorAll: () => [], createElement: () => ({append() {}, addEventListener() {}}) },
     location, sessionStorage, history: { replaceState() {} },
-    URLSearchParams, crypto: webcrypto, TextEncoder, btoa,
-    clearTimeout, Option: class {},
+    URL, URLSearchParams, crypto: webcrypto, TextEncoder, btoa,
+    clearTimeout, setTimeout() {},
     fetch: async (url, options) => {
       calls.push(url);
       if (options) return {ok:true, status:200, json:async () => respond(options)};
@@ -42,7 +42,8 @@ async function load(provider, search = "", respond) {
   return { getElementById, location, sessionStorage, calls, context };
 }
 
-for (const provider of ["Google", "COGNITO"]) {
+{
+  const provider = "Google";
   test(provider + " uses the correct authorization code flow with PKCE", async () => {
     const { getElementById, location, sessionStorage } = await load(provider);
     if (provider === "Google") {
@@ -52,7 +53,7 @@ for (const provider of ["Google", "COGNITO"]) {
     await getElementById("enter").click({preventDefault() {}});
     assert.equal(location.next.pathname, "/oauth2/authorize");
     const params = location.next.searchParams;
-    assert.equal(params.get("identity_provider"), provider === "Google" ? "Google" : null);
+    assert.equal(params.get("identity_provider"), "Google");
     assert.equal(params.get("state"), sessionStorage.state);
     assert.equal(params.get("response_type"), "code");
     assert.equal(params.get("code_challenge_method"), "S256");
@@ -69,10 +70,10 @@ test("reject an unsolicited callback before token exchange", async () => {
 
 test("settings preserve blank credentials and keep invites admin-only", async () => {
   const info = {
-    servers: ["smtp.gmail.com"], smtp_host: "smtp.gmail.com", delivery: "preview",
-    password_saved: true, connected: [], email: "reader@example.org", days: 3,
+    expiries: {}, delivery: "preview",
+    password_saved: true, connected: [], email: "reader@example.org", notify: false,
     sender_email: "reader@gmail.com", kindle_email: "reader@kindle.com",
-    can_send: true, can_schedule: true, scheduled: false, revision: 4
+     scheduled: false, revision: 4
   };
   let saved;
   const { getElementById: get, context } = await load("Google", "", options => {
@@ -92,4 +93,39 @@ test("settings preserve blank credentials and keep invites admin-only", async ()
   info.invitations = [];
   await vm.runInContext('switchTo("settings")', context);
   assert.equal(get("members").hidden, false);
+});
+
+test("Shortcut URL waits for login without submitting any jobs", async () => {
+  const url = "https://news.example/story?a=1&b=2";
+  const app = await load("Google", "?url=" + encodeURIComponent(url), () => ({jobs:[], mode:"preview"}));
+  assert.equal(app.sessionStorage.prefill, url);
+  assert.deepEqual(app.calls, ["config.json"]);
+  app.location.search = "";
+  app.sessionStorage.token = "example";
+  await vm.runInContext("authenticate()", app.context);
+  assert.equal(app.getElementById("link").value, url);
+  assert.equal(app.sessionStorage.prefill, undefined);
+  const bad = await load("Google", "?url=javascript:alert(1)");
+  assert.equal(bad.sessionStorage.prefill, undefined);
+});
+
+test("unconfigured sign-in does not redirect to password login", async () => {
+  const app = await load("setup");
+  assert.match(app.getElementById("notice").textContent, /setup is pending/);
+});
+
+test("Library filters combine downloads, pending work and errors", async () => {
+  const app = await load("Google", "", () => ({
+    mode: "preview", jobs: [
+      {status:"ready", downloadable:true}, {status:"failed"},
+      {status:"building"}, {status:"uncertain"}
+    ]
+  }));
+  await vm.runInContext('refresh()', app.context);
+  const select = app.getElementById("filter");
+  for (const [filter, count] of [["available",1],["problems",2],["processing",1],["all",4]]) {
+    select.value = filter;
+    select.change();
+    assert.equal(app.getElementById("rows").rows.length, count);
+  }
 });

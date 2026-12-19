@@ -12,6 +12,7 @@ def poll(event, context) -> None:
             return
         feeds = [item]
     else:
+        preferences.queue_reminders()
         feeds = store.all_feeds()
     for feed in feeds:
         user = feed["owner"]
@@ -27,9 +28,7 @@ def poll(event, context) -> None:
             page = safe_http_get(feed["url"])
             if page.status_code >= 400:
                 raise RuntimeError("Feed unavailable")
-            for article in filter_recent(
-                parse_feed(page.content, page.url), days=int(info.get("days", 3))
-            ):
+            for article in filter_recent(parse_feed(page.content, page.url), days=3):
                 if article.url and len(article.url) <= 4096:
                     store.enqueue(
                         user,

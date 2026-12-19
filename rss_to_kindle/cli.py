@@ -1,28 +1,23 @@
 import json
 import os
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import click
-from dotenv import load_dotenv
 
 from .config import (
     ENV_PATH,
-    add_feed_to_env,
     load_config,
     load_feeds,
     load_substack_cookies,
-    remove_feed_from_env,
     save_connect_cookies_to_env,
     save_cookie_to_env,
-    save_kindle_email_to_env,
 )
 from .extractor import extract_article
 from .feed import fetch_feed, filter_recent
 from .fetcher import fetch_article_html
 from .kindle import build_epub, send_expiry_notification, send_to_kindle
-from .state import STATE_DIR, get_history, is_sent, mark_sent
+from .state import STATE_DIR, is_sent, mark_sent
 
 
 def _process_feeds(config: dict, latest_only: bool = False, days: int = 3) -> int:
@@ -364,169 +359,6 @@ def fetch(latest, days):
     config = load_config()
     sent = _process_feeds(config, latest_only=latest, days=days)
     click.echo(f"Done. Sent {sent} article(s).")
-
-
-@main.command()
-def poll():
-    """Continuous: run fetch every POLL_INTERVAL_MINUTES."""
-    config = load_config()
-    interval = config["poll_interval_minutes"]
-    click.echo(f"Polling every {interval} minutes. Press Ctrl+C to stop.")
-
-    while True:
-        sent = _process_feeds(config)
-        click.echo(f"Cycle complete. Sent {sent} article(s). Sleeping {interval} minutes...")
-        try:
-            time.sleep(interval * 60)
-        except KeyboardInterrupt:
-            click.echo("\nStopped.")
-            break
-
-
-@main.command()
-@click.option("--limit", default=20, type=int, help="Maximum number of articles to show.")
-def history(limit):
-    """Show recently sent articles."""
-    records = get_history()
-    if not records:
-        click.echo("No articles sent yet.")
-        return
-
-    total = len(records)
-    shown = records[:limit]
-
-    for record in shown:
-        title = record.title or record.url
-        click.echo(f"  {title}")
-
-        parts = []
-        if record.author:
-            parts.append(f"by {record.author}")
-        if record.sent_at:
-            parts.append(f"sent {record.sent_at[:10]}")
-        if record.feed_url:
-            parts.append(record.feed_url)
-        if parts:
-            click.echo(f"    {' | '.join(parts)}")
-
-    if total > limit:
-        click.echo(f"\nShowing {limit} of {total}")
-
-
-@main.command("list")
-def list_feeds():
-    """Show configured feed URLs."""
-    feeds = load_feeds()
-    if not feeds:
-        click.echo("No feeds configured. Add one with: rss-to-kindle add <url>")
-        return
-
-    for i, url in enumerate(feeds, 1):
-        click.echo(f"  {i}. {url}")
-
-
-@main.command()
-@click.argument("url")
-def add(url):
-    """Add a feed URL to your configuration."""
-    feeds = load_feeds()
-    if url in feeds:
-        click.echo(f"Feed already configured: {url}")
-        return
-
-    add_feed_to_env(url)
-    load_dotenv(override=True)  # refresh so _import_substack_cookie sees the new feed
-    click.echo(f"Added: {url}")
-
-    # Detect Substack feeds and offer to import cookies for paid newsletters
-    try:
-        articles = fetch_feed(url)
-    except Exception:
-        return
-
-    if not articles or not articles[0].is_substack:
-        return
-
-    from urllib.parse import urlparse
-
-    hostname = urlparse(url).hostname
-    _, connect_cookies = load_substack_cookies()
-    if hostname and hostname in connect_cookies:
-        return
-
-    if not click.confirm(
-        "This is a Substack newsletter. Is it a paid subscription?", default=False
-    ):
-        return
-
-    click.echo(
-        "Make sure you're logged into substack.com in your browser."
-        "\nNote: you may see a pop-up asking you to authenticate"
-        " so we can read your login state."
-    )
-    browser = click.prompt("Which browser?", type=click.Choice(SUPPORTED_BROWSERS))
-    _import_substack_cookie(browser)
-
-
-@main.command()
-def init():
-    """Interactive first-run setup — Kindle email, Substack login, and feed configuration."""
-    load_dotenv()
-    sender = os.getenv("SENDER_EMAIL", "")
-    if not sender:
-        raise click.ClickException(
-            "SENDER_EMAIL is not set. Add it to your .env file before running init."
-        )
-
-    # Step 1: Kindle email
-    click.echo(
-        "To find your Send to Kindle email address, go to:"
-        "\nhttps://www.amazon.com/hz/mycd/digital-console/contentlist/pdocs/dateDsc"
-        "\n  → Preferences → Personal Document Settings"
-    )
-    email = click.prompt("\nKindle email address")
-    save_kindle_email_to_env(email)
-    click.echo(f"Saved KINDLE_EMAIL={email} to .env")
-
-    click.echo(
-        f'\nWhile you\'re there, add "{sender}" to the Approved Personal Document E-mail List.'
-    )
-    click.confirm("Done?", default=True)
-
-    # Step 2: Add feeds
-    click.echo("\nAdd feed URLs (leave blank to finish):")
-    while True:
-        url = click.prompt("Feed URL", default="", show_default=False)
-        if not url:
-            break
-        add_feed_to_env(url)
-        click.echo(f"  Added: {url}")
-
-    # Step 3: Substack login
-    if click.confirm("\nDo you have any paid Substack subscriptions?"):
-        click.echo(
-            "Make sure you're logged into substack.com in your browser."
-            "\nNote: you may see a pop-up asking you to authenticate"
-            " so we can read your login state."
-        )
-        browser = click.prompt(
-            "Which browser?",
-            type=click.Choice(SUPPORTED_BROWSERS),
-        )
-        _import_substack_cookie(browser)
-
-    click.echo("\nSetup complete! Run 'rss-to-kindle fetch' to send articles to your Kindle.")
-
-
-@main.command()
-@click.argument("url")
-def remove(url):
-    """Remove a feed URL from your configuration."""
-    try:
-        remove_feed_from_env(url)
-    except ValueError as e:
-        raise click.ClickException(str(e)) from e
-    click.echo(f"Removed: {url}")
 
 
 @main.command()

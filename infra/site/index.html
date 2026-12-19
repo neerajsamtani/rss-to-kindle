@@ -50,6 +50,7 @@
       <h2>Save a little reading for later.</h2>
       <p id="description">Sign in to collect articles, convert PDFs and manage your feeds.</p>
     </section>
+    <p class="testing-note" id="expiry-warning" role="status" hidden></p>
     <p role="status" id="notice" hidden></p>
     <div id="workspace" hidden>
       <section id="composer" class="submit-card">
@@ -65,11 +66,18 @@
         <button class="quiet" id="upload" disabled>Upload PDF</button>
       </section>
       <nav aria-label="Library sections">
-        <button id="activity" aria-pressed="true">Activity</button>
-        <button id="library" aria-pressed="false">Books</button>
+        <button id="library" aria-pressed="true">Library</button>
         <button id="feeds" aria-pressed="false">Feeds</button>
         <button id="settings" aria-pressed="false">Settings</button>
       </nav>
+      <label id="filter-label">Show
+        <select id="filter">
+          <option value="all">All requests</option>
+          <option value="available">Available downloads</option>
+          <option value="processing">Processing</option>
+          <option value="problems">Needs attention</option>
+        </select>
+      </label>
       <section id="preferences" hidden>
         <p class="eyebrow" id="reader"></p>
         <form id="profile" class="submit-card">
@@ -78,24 +86,26 @@
           <label class="toggle"><input type="checkbox" id="delivery"> Send new books to my Kindle</label>
           <div class="fields">
             <label>Kindle address<input type="email" id="kindle" placeholder="reader@kindle.com"></label>
-            <label>Sender email<input type="email" id="sender" placeholder="you@gmail.com" autocomplete="off"></label>
-            <label>Outgoing mail server<select id="server"></select></label>
-            <label>Mail app password<input id="password" type="password" autocomplete="new-password" placeholder="App password"></label>
+            <label>Gmail address<input type="email" id="sender" placeholder="you@gmail.com" autocomplete="off"></label>
+            <label>Gmail app password<input id="password" type="password" autocomplete="new-password" placeholder="App password"></label>
           </div>
-          <p class="form-hint">Use an app password from your email provider. Changing sender or server requires a new app password.</p>
+          <p class="form-hint">Use a <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Gmail app password</a>. Changing your sender address requires a new one.</p>
           <label class="toggle" id="forget-mail"><input id="clear-password" type="checkbox"> Remove saved app password</label>
           <hr>
           <h2>Feed monitoring</h2>
           <label class="toggle"><input type="checkbox" id="automatic"> Check my active feeds every six hours</label>
-          <label>Include articles from the last <input type="number" min="1" max="30" id="days" required> days</label>
-          <p class="form-hint">Manage subscriptions in Feeds. Checks include undated posts. Your first delivery can send several books.</p>
+          <p class="form-hint">Checks include the last three days and undated posts. Your first delivery can send several books.</p>
           <hr>
           <details>
             <summary>Substack access</summary>
             <p class="form-hint" id="cookie-status"></p>
             <label>Session cookie<input id="session-cookie" type="password" autocomplete="new-password" placeholder="substack.sid value"></label>
+            <label>Session expiry (optional, UTC)<input id="session-expiry" type="date"></label>
             <label>Publication cookies<textarea id="connections" rows="2" autocomplete="off" spellcheck="false" placeholder='{"publication.example.com":"connect.sid value"}'></textarea></label>
             <p class="form-hint">Leave blank to keep saved cookies. A new publication list replaces the old one. Only use your own credentials.</p>
+            <div id="publication-expiries"></div>
+            <p class="form-hint">Cookie values don’t include expiration dates. Enter dates from your browser to get warnings starting 14 days before expiry.</p>
+            <label class="toggle"><input type="checkbox" id="notify"> Email reminders to my signed-in address using my Gmail app password</label>
             <label class="toggle"><input id="clear-cookies" type="checkbox"> Remove all Substack cookies</label>
           </details>
           <hr>

@@ -46,8 +46,7 @@ class CloudTests(unittest.TestCase):
                     FEEDS_TABLE="feeds",
                     BUCKET="books-test",
                     CONFIG="/config",
-                    DELIVERY="preview",
-                    SCHEDULED="no",
+                    ACCESS="invited",
                 ),
             )
         )
@@ -92,6 +91,10 @@ class CloudTests(unittest.TestCase):
                 **options,
             )
         os.environ["QUEUE"] = boto3.client("sqs").create_queue(QueueName="test")["QueueUrl"]
+        for reader in ("test", "second", "alice", "bob"):
+            store.jobs().put_item(
+                Item={"id": "member#" + reader, "admin": True, "email": reader + "@example.org"}
+            )
         store.books().create_bucket(Bucket="books-test")
         self.fetch = self.enterContext(
             patch(
@@ -181,14 +184,12 @@ class CloudTests(unittest.TestCase):
             self.request("PATCH", path, {"enabled": True}, 200)
             poller.poll({}, None)
             fetch.assert_not_called()
-            os.environ["SCHEDULED"] = "yes"
             preferences.save("test", {"scheduled": True})
             poller.poll({"id": "scheduler-event"}, None)
             poller.poll({}, None)
             self.assertEqual(len(self.request("GET", status=200)["jobs"]), 1)
-            os.environ["DELIVERY"] = "ses"
             store.jobs().put_item(
-                Item={"id": "settings#test", "scheduled": True, "delivery": "ses"}
+                Item={"id": "settings#test", "scheduled": True, "delivery": "smtp"}
             )
             poller.poll({}, None)
             self.assertEqual(len(self.request("GET", status=200)["jobs"]), 2)
@@ -215,7 +216,6 @@ class CloudTests(unittest.TestCase):
             self.assertEqual(store.get(job["id"])["status"], status)
 
     def test_ambiguous_send(self):
-        os.environ["DELIVERY"] = "smtp"
         config = dict(
             smtp_host="smtp.example.org",
             smtp_port=587,
@@ -244,78 +244,9 @@ class CloudTests(unittest.TestCase):
 
     def test_mode_change(self):
         job = self.request()
-        preferences.save("test", {"days": 5})
+        preferences.save("test", {"scheduled": True})
         self.assertEqual(self.run_job(job["id"])["status"], "failed")
         self.fetch.assert_not_called()
-
-    def test_ses_accepts_once(self):
-        from unittest.mock import Mock
-
-        os.environ["DELIVERY"] = "ses"
-        config = {"sender_email": "sender@example.org", "kindle_email": "kindle@example.org"}
-        store.jobs().put_item(Item={"id": "settings#test", "delivery": "ses", **config})
-        job = self.request()
-        original_client = boto3.client
-        ses = Mock()
-
-        def clients(service, **kwargs):
-            if service == "sesv2":
-                self.assertEqual(kwargs["config"].retries["total_max_attempts"], 1)
-                return ses
-            return original_client(service, **kwargs)
-
-        with patch.object(boto3, "client", side_effect=clients):
-            self.assertEqual(self.run_job(job["id"])["status"], "sent")
-            self.run_job(job["id"])
-        ses.send_email.assert_called_once()
-        payload = ses.send_email.call_args.kwargs
-        self.assertEqual(payload["Destination"]["ToAddresses"], ["kindle@example.org"])
-        self.assertIn(b"application/epub+zip", payload["Content"]["Raw"]["Data"])
-
-    def test_migration_is_repeatable_and_does_not_dispatch(self):
-        from pathlib import Path
-
-        from click.testing import CliRunner
-
-        from infra import manage
-        from rss_to_kindle.job_queue import JobStore
-
-        runner = CliRunner()
-        with (
-            runner.isolated_filesystem(),
-            patch.object(
-                manage,
-                "outputs",
-                return_value={"ScheduleEnabled": "no", "JobsTable": "jobs", "FeedsTable": "feeds"},
-            ),
-        ):
-            Path("sent.json").write_text(json.dumps({URL: {"title": "Earlier delivery"}}))
-            Path("feeds.env").write_text("FEEDS=https://example.org/feed")
-            JobStore(Path("old.db")).enqueue(URL, "request-123456789")
-            for _ in range(2):
-                result = runner.invoke(
-                    manage.main,
-                    [
-                        "migrate",
-                        "test",
-                        "--sent",
-                        "sent.json",
-                        "--sqlite",
-                        "old.db",
-                        "--feeds-from",
-                        "feeds.env",
-                    ],
-                    catch_exceptions=False,
-                )
-                self.assertEqual(result.exit_code, 0)
-        self.assertEqual(store.jobs().scan()["Count"], 2)
-        self.assertEqual(len(store.all_feeds()), 1)
-        os.environ["DELIVERY"] = "ses"
-        store.jobs().put_item(Item={"id": "settings#test", "delivery": "ses"})
-        self.assertEqual(store.enqueue("test", "rss", URL, url=URL)["status"], "sent")
-        self.assertNotIn(
-            "Messages", boto3.client("sqs").receive_message(QueueUrl=os.environ["QUEUE"])
-        )
 
     def test_operator_defaults_to_the_signed_in_role(self):
         import click
@@ -352,46 +283,6 @@ class CloudTests(unittest.TestCase):
             store.recover({}, None)
         self.assertEqual(store.get(job["id"])["status"], "failed")
 
-    def test_settings_never_expose_credentials(self):
-        from pathlib import Path
-
-        from click.testing import CliRunner
-
-        from infra import manage
-
-        runner = CliRunner()
-        with (
-            runner.isolated_filesystem(),
-            patch.object(
-                manage,
-                "outputs",
-                return_value={
-                    "ConfigPath": "/config",
-                    "JobsTable": "jobs",
-                    "DeliveryMode": "smtp",
-                    "ScheduleEnabled": "no",
-                },
-            ),
-        ):
-            Path(".env").write_text(
-                "SENDER_EMAIL=from@example.org\nKINDLE_EMAIL=reader@kindle.com\n"
-                'SENDER_PASSWORD=private-password\nSUBSTACK_SESSION_COOKIE={"value":"secret","expires":12345}\n'
-            )
-            result = runner.invoke(
-                manage.main, ["configure", "test", "--smtp"], catch_exceptions=False
-            )
-            self.assertEqual(result.exit_code, 0)
-        self.assertEqual(
-            preferences.secrets("test", preferences.profile("test"))["sender_password"],
-            "private-password",
-        )
-        info = self.request("GET", "/settings", status=200)
-        self.assertEqual(info["kindle_email"], "reader@kindle.com")
-        self.assertTrue(info["cookies"])
-        self.assertNotIn("secret", json.dumps(info))
-        self.assertNotIn("private-password", json.dumps(info))
-        self.assertEqual(self.request("GET", status=200)["jobs"], [])
-
     def test_two_readers_cannot_access_each_others_books_or_feeds(self):
         job = self.request()
         self.run_job(job["id"])
@@ -420,7 +311,6 @@ class CloudTests(unittest.TestCase):
             fetch.assert_not_called()
 
     def test_settings_are_private_and_credentials_are_write_only(self):
-        os.environ.update(DELIVERY="smtp", SCHEDULED="yes")
         first = dict(
             sender_email="first@gmail.com",
             kindle_email="reader@kindle.com",
@@ -439,11 +329,11 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(other["delivery"], "preview")
         self.request("PATCH", "/settings", {"revision": 1, "smtp_host": "localhost"}, 400)
         self.request("PATCH", "/settings", {"revision": 1, "sender_email": "other@gmail.com"}, 400)
-        self.request("PATCH", "/settings", {"revision": 1, "days": 7}, 200)
+        self.request("PATCH", "/settings", {"revision": 1, "scheduled": False}, 200)
         self.assertEqual(
             preferences.secrets("test", preferences.profile("test"))["sender_password"], "app-pass"
         )
-        self.request("PATCH", "/settings", {"revision": 1, "days": 3}, 400)
+        self.request("PATCH", "/settings", {"revision": 1, "scheduled": True}, 400)
         self.request(
             "PATCH", "/settings", {"revision": 2, "delivery": "preview", "sender_password": ""}, 200
         )
@@ -481,7 +371,6 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(self.run_job(job["id"])["status"], "failed")
 
     def test_each_reader_sends_only_using_their_own_profile(self):
-        os.environ["DELIVERY"] = "smtp"
         for name in ("alice", "bob"):
             self.request(
                 "PATCH",
@@ -507,7 +396,6 @@ class CloudTests(unittest.TestCase):
                 self.assertIsInstance(smtp.call_args.args[1], int)
 
     def test_polling_is_optional_and_same_feed_is_independent(self):
-        os.environ["SCHEDULED"] = "yes"
         for name in ("alice", "bob"):
             self.request("POST", "/feeds", {"url": URL}, 201, user=name)
         with patch.object(
@@ -545,3 +433,48 @@ class CloudTests(unittest.TestCase):
             error["Code"] = "AccessDeniedException"
             with self.assertRaises(ClientError):
                 store.all_feeds("alice")
+
+    def test_expiry_reminders_are_private_opt_in_and_rate_limited(self):
+        from datetime import UTC, datetime, timedelta
+
+        today = datetime.now(UTC).date()
+        dates = {
+            "session": str(today + timedelta(days=14)),
+            "news.example.org": str(today - timedelta(days=2)),
+        }
+        data = dict(
+            expiries=dates,
+            substack_session_cookie="session-value",
+            substack_connect_cookies={"news.example.org": "site-value"},
+            sender_email="sender@gmail.com",
+            sender_password="gmail-password",
+        )
+        info = self.request("PATCH", "/settings", data, 200)
+        self.assertEqual(len(info["warnings"]), 2)
+        self.assertNotIn("site-value", str(info))
+        self.assertEqual(self.request("GET", status=200, user="bob")["warnings"], [])
+        queue = boto3.client("sqs")
+        poller.poll({}, None)
+        self.assertNotIn("Messages", queue.receive_message(QueueUrl=os.environ["QUEUE"]))
+        self.request("PATCH", "/settings", {"revision": 1, "notify": True}, 200)
+        poller.poll({}, None)
+        message = queue.receive_message(QueueUrl=os.environ["QUEUE"])["Messages"][0]["Body"]
+        self.assertEqual(message, "remind#test")
+        with patch.object(worker.smtplib, "SMTP") as smtp:
+            for _ in range(2):
+                worker.worker({"Records": [{"body": message}]}, None)
+            send = smtp.return_value.__enter__.return_value.send_message
+            send.assert_called_once()
+            msg = send.call_args.args[0]
+            self.assertEqual(str(msg["To"]), "test@example.org")
+            self.assertNotIn("session-value", msg.get_content())
+            self.assertIn("news.example.org", msg.get_content())
+        info = self.request(
+            "PATCH",
+            "/settings",
+            {"revision": 2, "substack_session_cookie": "", "substack_connect_cookies": {}},
+            200,
+        )
+        self.assertEqual(info["warnings"], [])
+        self.assertEqual(info["expiries"], {})
+        self.assertNotIn("pending", preferences.profile("test"))

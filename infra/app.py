@@ -30,11 +30,6 @@ D = cdk.Duration
 class KindleStack(cdk.Stack):
     def __init__(self, app, code_path: Path, **kwargs):
         super().__init__(app, "RssToKindle", **kwargs)
-        mode = self.node.try_get_context("delivery") or "preview"
-        scheduled = self.node.try_get_context("schedule") or "no"
-        if mode not in ("preview", "smtp", "ses") or scheduled not in ("yes", "no"):
-            raise ValueError("Use delivery=preview|smtp|ses and schedule=yes|no")
-
         site = s3.Bucket(
             self,
             "Website",
@@ -64,7 +59,7 @@ class KindleStack(cdk.Stack):
             "UseGoogle",
             expression=cdk.Fn.condition_not(cdk.Fn.condition_equals(google_id, "")),
         )
-        access = cdk.Fn.condition_if(google.logical_id, "invited", "local").to_string()
+        access = cdk.Fn.condition_if(google.logical_id, "invited", "setup").to_string()
         identity = fn.Function(
             self,
             "OwnerCheck",
@@ -87,7 +82,7 @@ class KindleStack(cdk.Stack):
                 pre_sign_up=identity, pre_token_generation=identity
             ),
             sign_in_aliases=cognito.SignInAliases(email=True),
-            account_recovery=cognito.AccountRecovery.EMAIL_ONLY,
+            account_recovery=cognito.AccountRecovery.NONE,
             removal_policy=cdk.RemovalPolicy.DESTROY,
         )
         domain = pool.add_domain(
@@ -122,10 +117,14 @@ class KindleStack(cdk.Stack):
             ),
         )
 
-        # A conditional Ref orders provider creation before the app client update.
-        client.node.default_child.supported_identity_providers = [
-            cdk.Fn.condition_if(google.logical_id, provider.ref, "COGNITO").to_string()
-        ]
+        # A first deployment exposes the callback URL, but no login until Google is set up.
+        client.node.default_child.cfn_options.condition = google
+        client.node.default_child.supported_identity_providers = [provider.ref]
+        client.node.default_child.explicit_auth_flows = ["ALLOW_REFRESH_TOKEN_AUTH"]
+        client_id = cdk.Fn.condition_if(
+            google.logical_id, client.user_pool_client_id, "setup"
+        ).to_string()
+        audience = cognito.UserPoolClient.from_user_pool_client_id(self, "Audience", client_id)
         cdk.CfnOutput(self, "GoogleCallback", value=domain.base_url() + "/oauth2/idpresponse")
 
         books = s3.Bucket(
@@ -217,8 +216,6 @@ class KindleStack(cdk.Stack):
                 environment={
                     "JOBS": jobs.table_name,
                     "ACCESS": access,
-                    "DELIVERY": mode,
-                    "SCHEDULED": scheduled,
                     **env,
                 },
             )
@@ -239,15 +236,6 @@ class KindleStack(cdk.Stack):
                 ],
             )
         )
-        if mode == "ses":
-            worker.add_to_role_policy(
-                iam.PolicyStatement(
-                    actions=["ses:SendEmail", "ses:SendRawEmail"],
-                    resources=[
-                        self.format_arn(service="ses", resource="identity", resource_name="*")
-                    ],
-                )
-            )
         poller = function(
             "Poller", "poller.poll", 600, 512, FEEDS_TABLE=feeds.table_name, QUEUE=queue.queue_url
         )
@@ -283,7 +271,7 @@ class KindleStack(cdk.Stack):
             "PollFeeds",
             schedule=scheduler.ScheduleExpression.rate(D.hours(6)),
             target=targets.LambdaInvoke(poller),
-            enabled=scheduled == "yes",
+            enabled=True,
         )
         scheduler.Schedule(
             self,
@@ -306,7 +294,7 @@ class KindleStack(cdk.Stack):
                 ],
             ),
             default_authorizer=auth.HttpUserPoolAuthorizer(
-                "Access", pool, user_pool_clients=[client]
+                "Access", pool, user_pool_clients=[audience]
             ),
             default_authorization_scopes=["openid"],
         )
@@ -337,10 +325,10 @@ class KindleStack(cdk.Stack):
                     "config.json",
                     {
                         "api": api.api_endpoint,
-                        "client": client.user_pool_client_id,
+                        "client": client_id,
                         "login": domain.base_url(),
                         "provider": cdk.Fn.condition_if(
-                            google.logical_id, "Google", "COGNITO"
+                            google.logical_id, "Google", "setup"
                         ).to_string(),
                     },
                 ),
@@ -375,8 +363,6 @@ class KindleStack(cdk.Stack):
             BooksBucket=books.bucket_name,
             ConfigPath=param,
             AccessMode=access,
-            DeliveryMode=mode,
-            ScheduleEnabled=scheduled,
         ).items():
             cdk.CfnOutput(self, key, value=value)
 

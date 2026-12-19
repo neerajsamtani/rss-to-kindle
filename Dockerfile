@@ -25,7 +25,7 @@ RUN if [ "$RUN_TESTS" = "1" ]; then \
     fi
 RUN rm -rf /build
 
-# Hosts without a trusted private proxy, such as Railway, can serve the app on a tailnet.
+# Hosts without a trusted private proxy can serve the app on a tailnet.
 ARG WITH_TAILSCALE=0
 RUN --mount=type=bind,from=tailscale,source=/usr/local/bin,target=/tailscale \
     if [ "$WITH_TAILSCALE" = "1" ]; then \

@@ -67,6 +67,7 @@ def route(user, member, method: str, path: str, data: dict, query: dict) -> tupl
             "cursor": page.get("LastEvaluatedKey", {}).get("id"),
             "mode": preferences.mode(info),
             "scheduled": preferences.scheduled(info),
+            "warnings": preferences.warnings(info),
         }
     if path == "/settings" and method in ("GET", "PATCH"):
         info = (

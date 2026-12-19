@@ -21,19 +21,11 @@ uv sync
 cp .env.example .env
 ```
 
-Edit `.env` and provide `SENDER_EMAIL` and `SENDER_PASSWORD` before running setup. For Gmail,
-use an [app password](https://myaccount.google.com/apppasswords). `SMTP_HOST` and `SMTP_PORT`
-default to Gmail's SMTP server and port; change them for another provider.
-
-```sh
-uv run rss-to-kindle init
-```
-
-`init` guides you through saving your Kindle address, approving your sender address with Amazon,
-adding feeds, and optionally importing Substack cookies. You can edit `.env` directly; see
-[.env.example](.env.example) for the available settings. The `.env` file is for the CLI. Docker
-Compose uses a separate
-`.env.runtime` file; see the [Docker deployment guide](deploy/README.md).
+For the standalone CLI, set `SENDER_EMAIL`, `SENDER_PASSWORD`, `KINDLE_EMAIL` and
+the comma-separated `FEEDS` list in `.env`. Approve the sender in Amazon’s personal
+document settings. Gmail uses an [app password](https://myaccount.google.com/apppasswords)
+and STARTTLS on port 587. The CLI and self-hosted service still allow custom SMTP
+settings. Docker Compose uses `.env.runtime` as described in the [Docker guide](deploy/README.md).
 
 To import Substack cookies later, run `uv run rss-to-kindle substack-login --from-browser chrome`.
 Supported browsers include Chrome, Firefox, Opera, Edge, and Chromium.
@@ -44,7 +36,6 @@ Supported browsers include Chrome, Firefox, Opera, Edge, and Chromium.
 uv run rss-to-kindle fetch              # Fetch and send new articles
 uv run rss-to-kindle fetch --latest     # Only the latest article from each feed
 uv run rss-to-kindle fetch --days 7     # Articles from the last seven days
-uv run rss-to-kindle poll               # Repeat fetches at the configured interval
 uv run rss-to-kindle --help
 ```
 
@@ -99,5 +90,4 @@ curl -fsS -H 'Tailscale-User-Login: you@example.com' \
 
 The app trusts `Tailscale-User-Login` only when a trusted private proxy supplies it. Keep the
 service behind that proxy; the header alone is not authentication. See the
-[Docker deployment guide](deploy/README.md) for a generic deployment outline, and the
-[Railway guide](deploy/railway.md) to run it on Railway behind Tailscale Serve.
+[Docker deployment guide](deploy/README.md) for the self-hosted setup.

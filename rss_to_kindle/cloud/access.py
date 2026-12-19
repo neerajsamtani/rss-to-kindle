@@ -8,7 +8,7 @@ from .preferences import email
 
 def member(user):
     if os.environ.get("ACCESS") != "invited":
-        return {"admin": False}
+        return None
     record = store.get("member#" + user)
     if not record or not (record.get("admin") or record["email"] in invitations()):
         return None

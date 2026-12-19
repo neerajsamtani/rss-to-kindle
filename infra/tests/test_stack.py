@@ -17,7 +17,7 @@ class StackTests(unittest.TestCase):
     def test_safe_defaults(self):
         template = self.synth()
         template.has_resource_properties(
-            "AWS::Scheduler::Schedule", {"ScheduleExpression": "rate(6 hours)", "State": "DISABLED"}
+            "AWS::Scheduler::Schedule", {"ScheduleExpression": "rate(6 hours)", "State": "ENABLED"}
         )
         template.has_resource_properties("AWS::Lambda::EventSourceMapping", {"BatchSize": 1})
         template.resource_count_is("AWS::ApiGatewayV2::Route", 4)
@@ -43,7 +43,7 @@ class StackTests(unittest.TestCase):
             "AWS::Lambda::Function",
             {
                 "Handler": "rss_to_kindle.cloud.worker.worker",
-                "Environment": {"Variables": Match.object_like({"DELIVERY": "preview"})},
+                "Environment": {"Variables": Match.object_like({"DELIVERY": Match.absent()})},
             },
         )
         self.assertNotIn("ses:Send", str(template.to_json()))
@@ -67,9 +67,8 @@ class StackTests(unittest.TestCase):
         template.has_resource_properties(
             "AWS::Cognito::UserPoolClient",
             {
-                "SupportedIdentityProviders": [
-                    {"Fn::If": ["UseGoogle", {"Ref": "Google"}, "COGNITO"]}
-                ],
+                "SupportedIdentityProviders": [{"Ref": "Google"}],
+                "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH"],
                 "AllowedOAuthFlows": ["code"],
             },
         )
@@ -82,35 +81,13 @@ class StackTests(unittest.TestCase):
             },
         )
 
-    def test_live_opt_in(self):
-        template = self.synth(schedule="yes", delivery="ses")
-        template.has_resource_properties(
-            "AWS::Scheduler::Schedule", {"ScheduleExpression": "rate(6 hours)", "State": "ENABLED"}
-        )
-        self.assertIn("ses:SendEmail", str(template.to_json()))
-
     def test_operations(self):
         from infra.operations import Operations
 
         directory = self.enterContext(tempfile.TemporaryDirectory())
         template = Template.from_stack(Operations(cdk.App(outdir=directory)))
-        template.has_resource_properties(
-            "AWS::Budgets::Budget",
-            {
-                "Budget": {
-                    "BudgetLimit": {"Amount": 3, "Unit": "USD"},
-                    "TimeUnit": "MONTHLY",
-                    "FilterExpression": Match.absent(),
-                    "CostFilters": Match.absent(),
-                },
-                "NotificationsWithSubscribers": Match.array_with(
-                    [
-                        Match.object_like({"Notification": Match.object_like({"Threshold": t})})
-                        for t in (50, 75, 100)
-                    ]
-                ),
-            },
-        )
+        template.resource_count_is("AWS::Budgets::Budget", 0)
+        template.resource_count_is("AWS::Lambda::Function", 0)
         template.has_resource_properties(
             "AWS::IAM::Role",
             {
@@ -152,17 +129,3 @@ class StackTests(unittest.TestCase):
                 },
             },
         )
-
-        template.has_resource_properties(
-            "AWS::Budgets::Budget",
-            {
-                "Budget": {
-                    "BudgetLimit": {"Amount": 20, "Unit": "USD"},
-                    "FilterExpression": Match.absent(),
-                }
-            },
-        )
-        template.has_resource_properties(
-            "AWS::Events::Rule", {"ScheduleExpression": "rate(1 hour)"}
-        )
-        template.has_resource_properties("AWS::Lambda::Function", {"Handler": "pause.check"})

@@ -3,12 +3,13 @@
 import json
 import os
 import re
+from datetime import UTC, date, datetime
 
 import boto3
 
 from . import store
 
-SERVERS = ("smtp.gmail.com", "smtp.mail.yahoo.com", "smtp.mail.me.com", "smtp.fastmail.com")
+GMAIL = "smtp.gmail.com"
 SECRET_FIELDS = ("sender_password", "substack_session_cookie", "substack_connect_cookies")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 
@@ -24,28 +25,39 @@ def profile(user):
 
 
 def mode(info):
-    allowed = os.environ["DELIVERY"]
-    return allowed if info.get("delivery") == allowed else "preview"
+    if info.get("delivery") == "smtp" and info.get("smtp_host", GMAIL) == GMAIL:
+        return "smtp"
+    return "preview"
 
 
 def scheduled(info):
-    return os.environ.get("SCHEDULED") == "yes" and info.get("scheduled", False)
+    return info.get("scheduled", False)
+
+
+def warnings(info):
+    today = datetime.now(UTC).date()
+    result = []
+    for name, expiry in sorted(info.get("expiries", {}).items()):
+        days = (date.fromisoformat(expiry) - today).days
+        if days <= 14:
+            label = "Substack session" if name == "session" else name
+            when = "expired on" if days < 0 else "expires on"
+            result.append(f"{label} {when} {expiry}.")
+    return result
 
 
 def public(info):
     return {
         "kindle_email": info.get("kindle_email", ""),
         "sender_email": info.get("sender_email", ""),
-        "smtp_host": info.get("smtp_host", SERVERS[0]),
-        "servers": SERVERS,
         "password_saved": info.get("password_saved", False),
         "cookies": info.get("cookies", False),
         "connected": info.get("connected", []),
         "delivery": mode(info),
         "scheduled": scheduled(info),
-        "can_send": os.environ["DELIVERY"] == "smtp",
-        "can_schedule": os.environ.get("SCHEDULED") == "yes",
-        "days": int(info.get("days", 3)),
+        "expiries": info.get("expiries", {}),
+        "warnings": warnings(info),
+        "notify": info.get("notify", False),
         "revision": int(info.get("revision", 0)),
     }
 
@@ -72,10 +84,10 @@ def save(user, data):
     allowed = {
         "kindle_email",
         "sender_email",
-        "smtp_host",
         "delivery",
         "scheduled",
-        "days",
+        "expiries",
+        "notify",
         "revision",
         *SECRET_FIELDS,
     }
@@ -89,31 +101,22 @@ def save(user, data):
         info["kindle_email"],
     ):
         raise ValueError("Enter your Send to Kindle address, such as reader@kindle.com.")
-    host = data.get("smtp_host", info.get("smtp_host", SERVERS[0]))
-    if host not in SERVERS:
-        raise ValueError("Choose a supported SMTP server.")
-    info.update(smtp_host=host, smtp_port=587)
-    for field in ("scheduled", "days", "delivery"):
+    for field in ("scheduled", "notify"):
         if field in data:
+            if not isinstance(data[field], bool):
+                raise ValueError("Invalid preference.")
             info[field] = data[field]
-    if "days" in data and (type(data["days"]) is not int or not 1 <= data["days"] <= 30):
-        raise ValueError("Choose a lookback between 1 and 30 days.")
-    if not isinstance(info.get("scheduled", False), bool) or (
-        info.get("scheduled") and not scheduled(info)
-    ):
-        raise ValueError("Automatic feed checks are unavailable.")
-    if "delivery" in data and data["delivery"] not in ("preview", "smtp"):
-        raise ValueError("Invalid delivery option.")
-    if info.get("delivery") == "smtp" and mode(info) != "smtp":
-        raise ValueError("Email delivery is disabled.")
-    if (
-        previous.get("delivery") == "ses"
-        and info.get("delivery") == "ses"
-        and any(previous.get(key) != info.get(key) for key in ("sender_email", "kindle_email"))
-    ):
-        raise ValueError("Ask the operator to change the SES sender or recipient.")
+    if "delivery" in data:
+        if data["delivery"] not in ("preview", "smtp"):
+            raise ValueError("Invalid delivery option.")
+        info["delivery"] = data["delivery"]
+    info.update(smtp_host=GMAIL)
+    info.pop("days", None)
     private = secrets(user, previous)
-    if any(previous.get(k) != info.get(k) for k in ("sender_email", "smtp_host")):
+    if (
+        previous.get("sender_email") != info.get("sender_email")
+        or previous.get("smtp_host", GMAIL) != GMAIL
+    ):
         private.pop("sender_password", None)
     for field in SECRET_FIELDS:
         if field not in data:
@@ -137,6 +140,26 @@ def save(user, data):
         info.get("sender_email") and info.get("kindle_email") and private.get("sender_password")
     ):
         raise ValueError("Kindle delivery needs a destination, sender and app password.")
+    if info.get("notify") and not (info.get("sender_email") and private.get("sender_password")):
+        raise ValueError("Email reminders require your Gmail address and app password.")
+    dates = data.get("expiries", previous.get("expiries", {}))
+    if not isinstance(dates, dict):
+        raise ValueError("Invalid cookie expiry dates.")
+    keys = set(private.get("substack_connect_cookies", {}))
+    if private.get("substack_session_cookie"):
+        keys.add("session")
+    info["expiries"] = {}
+    for key in keys:
+        value = dates.get(key)
+        if value:
+            if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise ValueError("Enter a valid expiry date.")
+            info["expiries"][key] = date.fromisoformat(value).isoformat()
+    # Reuse the sparse pending index to find reminders without scanning job history.
+    if info.get("notify") and info["expiries"]:
+        info["pending"] = "reminders"
+    else:
+        info.pop("pending", None)
     payload = json.dumps(private)
     if len(payload.encode()) > 4096:
         raise ValueError("Credentials exceed 4 KiB. Remove unused publication cookies.")
@@ -168,3 +191,23 @@ def save(user, data):
     except table.meta.client.exceptions.ConditionalCheckFailedException:
         raise ValueError("Settings changed. Reopen Settings to load them.") from None
     return public(info)
+
+
+def queue_reminders():
+    """Run with the six-hour schedule even for readers without active feeds."""
+    from boto3.dynamodb.conditions import Key
+
+    options = {"IndexName": "pending", "KeyConditionExpression": Key("pending").eq("reminders")}
+    table = store.jobs()
+    while True:
+        page = table.query(**options)
+        for item in page["Items"]:
+            user = item["id"].removeprefix("settings#")
+            info = profile(user)
+            if info.get("notify") and warnings(info):
+                boto3.client("sqs").send_message(
+                    QueueUrl=os.environ["QUEUE"], MessageBody="remind#" + user
+                )
+        if "LastEvaluatedKey" not in page:
+            break
+        options["ExclusiveStartKey"] = page["LastEvaluatedKey"]

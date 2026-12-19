@@ -31,11 +31,12 @@ class OwnerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     authorize(self.event(source, **values), None)
 
-    def test_password_mode_blocks_federated_users(self):
+    def test_unconfigured_pool_blocks_everyone(self):
         with patch.dict(os.environ, GOOGLE_OWNER=""):
             for source in ("PreSignUp_AdminCreateUser", "TokenGeneration_Authentication"):
                 event = self.event(source, name="local")
-                self.assertIs(authorize(event, None), event)
+                with self.assertRaises(ValueError):
+                    authorize(event, None)
             for source in ("PreSignUp_ExternalProvider", "TokenGeneration_RefreshTokens"):
                 with self.assertRaises(ValueError):
                     authorize(self.event(source), None)

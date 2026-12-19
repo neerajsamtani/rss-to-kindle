@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const storage = sessionStorage;
 const redirect = location.origin + "/";
-let config, mode, cursor, timer, section = "activity", items = [], generation = 0;
+let config, mode, cursor, timer, section = "library", items = [], generation = 0;
 
 function notice(message = "") {
   $("notice").textContent = message;
@@ -37,7 +37,7 @@ async function signIn() {
   storage.verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(storage.verifier));
   location.assign(config.login + "/oauth2/authorize?" + new URLSearchParams({
-    ...(config.provider === "Google" ? {identity_provider: "Google"} : {}),
+    identity_provider: "Google",
     response_type: "code", scope: "openid", client_id: config.client, redirect_uri: redirect,
     state: storage.state, code_challenge_method: "S256", code_challenge: encode(challenge)
   }));
@@ -45,6 +45,14 @@ async function signIn() {
 
 async function authenticate() {
   const params = new URLSearchParams(location.search);
+  if (params.has("url") && !params.has("code") && !params.has("error")) {
+    const shared = params.get("url").trim();
+    history.replaceState(null, "", "/");
+    storage.removeItem("prefill");
+    if (shared.length <= 4096 && /^https?:\/\//i.test(shared) && URL.canParse(shared))
+      storage.prefill = shared;
+    else notice("Share a valid HTTP or HTTPS link.");
+  }
   if (params.has("code") || params.has("error")) {
     history.replaceState(null, "", "/");
     if (!storage.state || params.get("state") !== storage.state || !storage.verifier)
@@ -52,9 +60,7 @@ async function authenticate() {
     storage.removeItem("state");
     if (!params.has("code")) {
       storage.removeItem("verifier");
-      throw Error(config.provider === "Google"
-        ? "Sign-in didn’t finish. Try again with your invited Google account."
-        : "Sign-in was interrupted. Please try again.");
+      throw Error("Sign-in didn’t finish. Try again with your invited Google account.");
     }
     const response = await fetch(config.login + "/oauth2/token", {
       method: "POST", body: new URLSearchParams({
@@ -72,6 +78,11 @@ async function authenticate() {
     $("welcome").hidden = true;
     $("intro").hidden = false;
     $("workspace").hidden = false;
+    if (storage.prefill) {
+      $("link").value = storage.prefill;
+      storage.removeItem("prefill");
+      $("link").focus();
+    }
   }
 }
 
@@ -81,8 +92,9 @@ async function api(path, method = "GET", body) {
     body: JSON.stringify(body)
   });
   if (response.status === 401 || response.status === 403) {
-    storage.clear();
+    storage.removeItem("token");
     $("workspace").hidden = true;
+    $("expiry-warning").hidden = true;
     $("account").hidden = true;
     $("intro").hidden = true;
     $("welcome").hidden = false;
@@ -117,7 +129,7 @@ function card(item) {
       "Last checked " + new Date(item.checked).toLocaleString() : "Waiting for first check", "job-note"));
     if (item.enabled) add("Check now", async () => {
       await api(path, "POST");
-      notice("Feed check queued. New articles will appear in Activity.");
+      notice("Feed check queued. New articles will appear in Library.");
       setTimeout(() => refresh().catch(e => notice(e.message)), 4000);
     });
     add(item.enabled ? "Pause" : "Resume", async () => {
@@ -171,22 +183,55 @@ function showReaders(emails) {
   }
 }
 
+function showWarnings(warnings = []) {
+  $("expiry-warning").hidden = !warnings.length;
+  $("expiry-warning").textContent = warnings.length ?
+    warnings.join(" ") + " Update dates and cookies in Settings → Substack access." : "";
+}
+
+function publicationDates(domains, dates) {
+  $("publication-expiries").replaceChildren(...domains.map(domain => {
+    const label = node("label", domain + " expiry (optional, UTC)", "");
+    const input = document.createElement("input");
+    input.type = "date";
+    input.dataset.domain = domain;
+    input.value = dates[domain] || "";
+    label.append(input);
+    return label;
+  }));
+}
+
+function expiryDates() {
+  const dates = {session: $("session-expiry").value};
+  for (const input of document.querySelectorAll("#publication-expiries input"))
+    dates[input.dataset.domain] = input.value;
+  return dates;
+}
+
+$("connections").addEventListener("input", () => {
+  const text = $("connections").value.trim();
+  let domains = profile.connected;
+  if (text) {
+    try { domains = Object.keys(JSON.parse(text)); }
+    catch { return; }
+  }
+  publicationDates(domains, {...profile.expiries, ...expiryDates()});
+});
+
 function showSettings(info) {
   profile = info;
   $("profile").reset();
   $("reader").textContent = info.email || "Your account";
-  $("sender").disabled = $("kindle").disabled = info.delivery === "ses";
+  showWarnings(info.warnings);
   $("kindle").value = info.kindle_email;
   $("sender").value = info.sender_email;
-  $("server").replaceChildren(...info.servers.map(host => new Option(host, host)));
-  $("server").value = info.smtp_host;
   $("password").placeholder = info.password_saved ? "Saved · leave blank to keep" : "App password";
   $("forget-mail").hidden = !info.password_saved;
   $("delivery").checked = info.delivery !== "preview";
-  $("delivery").disabled = !info.can_send;
   $("automatic").checked = info.scheduled;
-  $("automatic").disabled = !info.can_schedule;
-  $("days").value = info.days;
+  $("notify").checked = info.notify;
+  $("session-expiry").value = info.expiries.session || "";
+  publicationDates(info.connected, info.expiries);
   $("cookie-status").textContent = (info.cookies ? "Session saved." : "No session saved.") +
     (info.connected.length ? " Connected sites · " + info.connected.join(", ") : "");
   $("saved").textContent = "";
@@ -199,10 +244,10 @@ action($("profile"), async () => {
   try {
     const data = {
       revision: profile.revision, kindle_email: $("kindle").value.trim(),
-      sender_email: $("sender").value.trim(), smtp_host: $("server").value,
-      scheduled: $("automatic").checked, days: Number($("days").value)
+      sender_email: $("sender").value.trim(), notify: $("notify").checked,
+      scheduled: $("automatic").checked, expiries: expiryDates()
     };
-    if (profile.can_send) data.delivery = $("delivery").checked ? "smtp" : "preview";
+    data.delivery = $("delivery").checked ? "smtp" : "preview";
     if ($("password").value) data.sender_password = $("password").value;
     if ($("clear-password").checked) data.sender_password = "";
     if ($("clear-cookies").checked) {
@@ -251,6 +296,7 @@ async function refresh(older = false) {
   clearTimeout(timer);
   const current = ++generation;
   const settings = section === "settings";
+  $("filter-label").hidden = section !== "library";
   $("rows").hidden = settings;
   $("composer").hidden = settings;
   $("preferences").hidden = true;
@@ -266,18 +312,33 @@ async function refresh(older = false) {
   const feeds = section === "feeds";
   const page = await api(feeds ? "/feeds" : "/jobs" + (older ? "?cursor=" + cursor : ""));
   if (current !== generation) return;
-  if (!feeds) updateMode(page.mode, page.scheduled);
+  if (!feeds) { updateMode(page.mode, page.scheduled); showWarnings(page.warnings); }
   items = older ? items.concat(page.jobs) : page.feeds || page.jobs;
   cursor = page.cursor;
-  const shown = section === "library" ? items.filter(item => item.downloadable) : items;
-  $("rows").replaceChildren(...shown.map(card));
-  if (!shown.length) $("rows").append(node("li", feeds ? "Add a feed to start collecting articles." :
-    section === "library" ? "No saved books on this page." : "Your first request will appear here.", "empty-history"));
+  renderItems();
   $("more").hidden = !cursor;
   if (!feeds && !older && items.some(item =>
       ["queued","fetching","extracting","building","sending"].includes(item.status)))
     timer = setTimeout(() => refresh().catch(e => notice(e.message)), 3000);
 }
+
+function renderItems() {
+  const feeds = section === "feeds";
+  const shown = items.filter(item => {
+    if (feeds) return true;
+    switch ($("filter").value) {
+      case "available": return item.downloadable;
+      case "processing": return ["queued","fetching","extracting","building","sending","retrying"].includes(item.status);
+      case "problems": return ["failed","uncertain","interrupted"].includes(item.status);
+      default: return true;
+    }
+  });
+  $("rows").replaceChildren(...shown.map(card));
+  if (!shown.length) $("rows").append(node("li", feeds ? "Add a feed to start collecting articles." :
+    !items.length ? "Your first request will appear here." :
+    cursor ? "No matches yet. Load older requests to see more." : "No matching requests.", "empty-history"));
+}
+$("filter").addEventListener("change", renderItems);
 
 async function switchTo(next) {
   if (section !== next) $("rows").replaceChildren();
@@ -297,8 +358,9 @@ async function submit(fields) {
   const job = await api("/jobs", "POST", {...fields, request_id: storage.request});
   storage.removeItem("fields");
   $("link").value = "";
-  notice("Request accepted. Check Activity for progress.");
-  await switchTo("activity");
+  notice("Request accepted. Check Library for progress.");
+  $("filter").value = "all";
+  await switchTo("library");
   // DynamoDB secondary indexes can lag the successful write.
   if (!items.some(item => item.id === job.id))
     timer = setTimeout(() => refresh().catch(e => notice(e.message)), 2000);
@@ -329,11 +391,10 @@ document.querySelectorAll("nav button").forEach(button => action(button, () => s
 action($("more"), () => refresh(true));
 fetch("config.json").then(response => response.json()).then(async settings => {
   config = settings;
-  if (config.provider === "Google") {
-    $("google").removeAttribute("hidden");
-    $("enter-label").textContent = "Continue with Google";
-  }
+  if (config.provider !== "Google") { notice("Google sign-in setup is pending."); return; }
+  $("google").removeAttribute("hidden");
+  $("enter-label").textContent = "Continue with Google";
   try { await authenticate(); }
-  catch (error) { storage.clear(); $("account").hidden = true; throw error; }
+  catch (error) { storage.removeItem("token"); $("account").hidden = true; throw error; }
   finally { $("enter").disabled = false; }
 }).catch(error => notice(error.message));

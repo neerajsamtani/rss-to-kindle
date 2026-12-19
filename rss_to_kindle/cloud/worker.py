@@ -2,11 +2,9 @@ import os
 import smtplib
 import ssl
 import time
-from email.policy import SMTP
+from email.message import EmailMessage
 from urllib.parse import quote
 
-import boto3
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from ..extractor import (
@@ -51,25 +49,50 @@ def prepare(job: dict, config: dict) -> tuple[str, bytes]:
 def deliver(job: dict, config: dict, title: str, data: bytes) -> None:
     sender, recipient = config["sender_email"], config["kindle_email"]
     msg = epub_message(title, data, recipient, sender)
-    if job["mode"] == "ses":
-        # SDK retries after a lost response could send a second book.
-        ses = boto3.client("sesv2", config=Config(retries={"total_max_attempts": 1}))
-        raw = msg.as_bytes(policy=SMTP)
+    with smtplib.SMTP(preferences.GMAIL, 587, timeout=30) as server:
+        server.starttls(context=ssl.create_default_context())
+        server.login(sender, config["sender_password"])
         store.update(job, "sending")
-        ses.send_email(
-            FromEmailAddress=sender,
-            Destination={"ToAddresses": [recipient]},
-            Content={"Raw": {"Data": raw}},
-        )
-    elif job["mode"] == "smtp":
-        with smtplib.SMTP(config["smtp_host"], int(config["smtp_port"]), timeout=30) as server:
-            server.starttls(context=ssl.create_default_context())
-            server.login(sender, config["sender_password"])
-            store.update(job, "sending")
-            server.send_message(msg)
-    else:
-        raise ValueError("Unknown transport")
+        server.send_message(msg)
     store.update(job, "sent")
+
+
+def remind(user):
+    member = access.member(user)
+    info = preferences.profile(user)
+    warnings = preferences.warnings(info)
+    if not member or not info.get("notify") or not warnings:
+        return
+    now = int(time.time())
+    key = "notified#" + user
+    if (store.get(key) or {}).get("last", 0) > now - 86400:
+        return
+    msg = EmailMessage()
+    msg["Subject"] = "RSS to Kindle · Renew Substack access"
+    msg["From"] = info["sender_email"]
+    msg["To"] = member["email"]
+    msg.set_content(
+        "\n".join(warnings) + "\n\nUpdate your cookies and dates in Settings → Substack access."
+    )
+    password = preferences.secrets(user, info)["sender_password"]
+    with smtplib.SMTP(preferences.GMAIL, 587, timeout=30) as server:
+        server.starttls(context=ssl.create_default_context())
+        server.login(info["sender_email"], password)
+        if not access.member(user) or preferences.profile(user) != info:
+            return
+        # Reserve before SMTP acceptance so concurrent checks and ambiguous failures
+        # cannot produce duplicate mail. A later check can try again after 24 hours.
+        table = store.jobs()
+        try:
+            table.put_item(
+                Item={"id": key, "last": now},
+                ConditionExpression="attribute_not_exists(id) OR #last <= :cutoff",
+                ExpressionAttributeNames={"#last": "last"},
+                ExpressionAttributeValues={":cutoff": now - 86400},
+            )
+        except table.meta.client.exceptions.ConditionalCheckFailedException:
+            return
+        server.send_message(msg)
 
 
 def process(job: dict) -> None:
@@ -106,6 +129,12 @@ def process(job: dict) -> None:
 def worker(event, context) -> None:
     # The event source mapping deliberately uses one message per invocation.
     (record,) = event["Records"]
+    if record["body"].startswith("remind#"):
+        try:
+            remind(record["body"].removeprefix("remind#"))
+        except Exception:
+            raise RuntimeError("Cookie reminder failed") from None
+        return
     attempt = int(record["attributes"]["ApproximateReceiveCount"])
     job = store.claim(record["body"], attempt)
     if not job:

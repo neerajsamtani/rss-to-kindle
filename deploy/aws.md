@@ -16,7 +16,7 @@ export AWS_PROFILE=kindle
 export AWS_DEFAULT_REGION=us-east-2
 aws login --profile "$AWS_PROFILE"
 aws sts get-caller-identity
-./kindle-aws deploy --delivery smtp --schedule
+./kindle-aws deploy
 ```
 
 Replace `us-east-2` with your project's Region. For an IAM Identity Center profile, use
@@ -48,25 +48,21 @@ Removing an address blocks sign-in, API access, queued deliveries and future fee
 In-flight sends may finish. Existing signed links work until expiration. Revocation retains
 the reader’s data and credentials. Reinviting the same account restores access.
 
-The Cognito subject identifies each reader. The API ignores client-supplied identity,
-and the queue worker derives the reader from the stored job. Jobs without an owner and
-legacy global configuration are never assigned to a reader automatically. When upgrading,
-sign in again to initialize membership. Previously shared entries remain outside the new
-libraries. Use the import command below to bring in a local history for a specific person.
+The Cognito subject identifies each reader. A new deployment accepts no sign-ins until
+Google is configured. The deployment reuses Google settings on subsequent updates.
+The scheduler checks every six hours. Readers start with downloads only and automatic
+feed checks off. Running `./kindle-aws deploy` preserves those preferences.
 
-### Password sign-in without Google
+## Library and iPhone Shortcuts
 
-If Google has not been configured, send the owner a Cognito invitation and use the
-temporary password to choose a new one. Skip this step when using Google.
+Library shows all requests. Filter the loaded history by available downloads, processing
+or requests needing attention. Load older requests to extend the results. Saved EPUBs
+can be downloaded or sent again without fetching the article.
 
-```sh
-./kindle-aws invite you@example.com
-```
-
-The console's CloudFormation **RssToKindle → Outputs** tab lists the site URL, API,
-user pool, table names and current mode. The command above enables SMTP and the six-hour scheduler at the
-stack level. Readers start with both options off. Omitting the flags deploys download-only
-mode with scheduling disabled. Manual feed checks work in either mode.
+For an iPhone share sheet shortcut, accept URLs, URL-encode the shared link and use
+**Open URLs** with `https://YOUR_CLOUDFRONT_HOST/?url=ENCODED_LINK`. The app fills in the
+link after Google sign-in. Review the link and tap the submit button to start conversion.
+The shared URL is part of the initial request, so avoid URLs containing private tokens.
 
 ## Test before enabling mail
 
@@ -89,61 +85,30 @@ node --check infra/site/library.js
 npx --yes aws-cdk@2.1151.0 synth --quiet
 ```
 
-## Configure delivery and feeds in the app
+## Configure delivery, feeds and expiry reminders
 
-1. In **Settings**, enter the Send to Kindle address. Approve your sender address in
-   Amazon's personal document settings. Choose your outgoing mail provider and enter
-   the sender address and a provider-issued app password. SMTP uses STARTTLS on port
-   587. Gmail, Yahoo, iCloud and Fastmail are supported.
-2. Enable **Send new books to my Kindle** and save. Leave this off to download only.
-   Changing the sender or server clears the previous password. Blank secret fields
-   keep saved values unless you use the removal checkboxes.
-3. Add subscriptions in **Feeds**. Enable six-hour monitoring in **Settings** if desired.
-   The lookback is 1–30 days. Manual checks use the same lookback. Undated posts are
-   included. A first delivery can send multiple books.
-4. Optional Substack access accepts a session cookie value and a JSON object mapping
-   custom publication domains to connect cookie values. New values replace saved values.
-   Keep total credentials under 4 KiB. Renew expired cookies in Settings.
+1. In **Settings**, add your Send to Kindle address and a Gmail address. Approve that sender
+   in Amazon’s personal document settings. Create a [Gmail app password](https://myaccount.google.com/apppasswords)
+   and enable delivery. Google sign-in alone does not grant permission to send mail.
+   Changing your sender address clears the saved password.
+2. Add RSS or Atom URLs in **Feeds**. Check manually or enable automatic monitoring.
+   Both check the last three days plus undated posts. Each reader gets one automatic
+   job per URL in download mode and one in delivery mode. Enabling delivery can send
+   recent entries you previously downloaded. The separate GitHub polling workflow has
+   its own history, so overlapping subscriptions can send duplicates.
+3. In **Settings → Substack access**, enter a session value and optionally a JSON
+   object mapping custom publication domains to connect cookie values. Blank fields
+   keep existing credentials. A new publication object replaces the saved list.
+   Keep all credentials combined under 4 KiB. Only the API and worker read the
+   per-reader SecureString. Old versions can remain in Parameter Store history.
+4. Enter optional UTC expiry dates from your browser. Warnings start 14 days ahead
+   and continue after expiry. Opt into email reminders to receive a summary at your
+   signed-in address through your configured Gmail account, at most once per 24 hours.
+   This works independently of both automatic feeds and Kindle delivery. Renew the
+   cookies and update their dates, or remove them to clear reminders.
 
-Only the API and worker need Parameter Store access to the per-reader SecureStrings.
-The settings API returns presence indicators and publication domains, never secret values.
-Parameter Store keeps version history. Clearing a field stops the app using that credential.
-Revoke credentials at the provider when retiring them.
-
-Send a single article to test. **Sent** means the mail server accepted it.
-Check the device before retrying an **uncertain** result. Changing settings while work
-is queued can require resubmission. Manual retries can use the existing EPUB.
-
-For an optional operator import, run `./kindle-aws configure COGNITO_SUB --smtp` using
-a local ignored `.env` after deploying SMTP. SES remains an operator-managed alternative
-requiring SES identities, a deployment with `--delivery ses` and the import without
-`--smtp`. The web app cannot select arbitrary SES identities.
-
-## Migrate and schedule feeds
-
-Disable the GitHub Actions **Fetch & Send Articles** workflow and stop any existing poller
-before enabling live checks. Wait for active jobs to finish. Export the latest
-`~/.rss-to-kindle/sent.json` from the correct runner or cache and take a consistent backup
-of the web SQLite database. The CLI on your laptop may have a different history.
-Each migration flag is optional and reruns skip existing records.
-
-```sh
-./kindle-aws migrate COGNITO_SUB \
-  --sent /path/to/sent.json --sqlite /path/to/jobs.sqlite3 --feeds-from .env
-./kindle-aws deploy --delivery smtp --schedule
-```
-
-Alternatively, manage feeds in the web app. **Check now** and scheduled checks include
-the configured lookback and undated entries. A first live poll without imported history may
-send many books. Preview jobs never suppress live RSS delivery. Imported jobs never run.
-The job table also holds the per-URL RSS deduplication records. Failed jobs can be
-resubmitted manually. Changing modes with queued jobs marks mismatched jobs failed.
-
-**Specify the desired delivery and schedule on every deployment.** Omitting both returns
-to preview with scheduled polling off. An optional GitHub Actions workflow supports manual
-deployments from main after local bootstrap. Configure the protected `aws` environment
-with `AWS_REGION` and `AWS_DEPLOY_ROLE_ARN` variables and an OIDC role restricted to this
-repository and environment. CI does not read mail secrets.
+**Sent** means Gmail accepted the message. For an uncertain send, check the device
+before retrying. Saving settings may require resubmitting queued work.
 
 ## Operations and teardown
 
@@ -163,38 +128,17 @@ repository and environment. CI does not read mail secrets.
   per-reader SSM parameters and shared CDK bootstrap resources remain. Review them separately before
   deleting any data. A new deployment creates fresh tables and a new bucket.
 
-## Optional deployment role, alerts and Lambda pause
+## Optional deployment role
 
-The separate `RssToKindleOperations` stack provisions an operator role, two monthly
-budgets and an hourly Lambda check. Deploy it after the application with an administrator
-in the same account and region. Repeat when the app's physical function names or queue
-mapping change. This setup expects no existing GitHub OIDC provider and an authenticated GitHub CLI.
-Only select a repository whose main branch you trust with deployment access. Use the project's own region and profile. Cognito pools, roles and CDK bootstrap
-resources do not transfer between accounts. Pass the email that should receive alerts.
+Run `./kindle-aws operations --github-repo YOUR_OWNER/YOUR_REPO` as an administrator
+with an authenticated GitHub CLI. This stack assumes there is no preexisting GitHub
+OIDC provider. It trusts the current IAM user or managed operator role and the selected
+repository's manual main-branch workflow. Use `--operator IAM_USER` to select another
+IAM user. The CDK CloudFormation execution role has broad permissions, so only trust
+administrators and a protected repository. Configure the GitHub environment named
+`aws` with `AWS_REGION` and `AWS_DEPLOY_ROLE_ARN`, restricted to main.
 
-The deployment role trusts the principal you are signed in as: in an AWS project, the
-project's managed access role; in a standalone account, your IAM user. Pass
-`--operator <IAM user name>` to trust a different IAM user. Root sessions are refused. The
-default CDK bootstrap execution role has administrator access through CloudFormation, so
-only trust a principal already authorized to administer this account.
-
-```sh
-./kindle-aws operations --email you@example.com --github-repo YOUR_OWNER/YOUR_REPO
-```
-
-The $3 budget tracks unblended cost across the entire AWS project, including other services.
-AWS sends email when reported actual cost exceeds 50%, 75% and 100%. Billing data can lag.
-At $3 or more of reported project spend, the hourly check disables SQS consumption
-and sets reserved concurrency to zero for the API, poller, recovery and worker Lambdas.
-In-flight work may finish. The static site, queues, storage and monitoring still incur
-costs. Messages can expire while paused. After the budget resets, an operator can run
-`./kindle-aws resume` to restore unreserved concurrency and re-enable the mapping.
-There is no automatic restart.
-
-The separate $20 account-wide budget sends alerts at 75% and 100%. It does not stop
-resources. Neither budget guarantees a hard cap. [AWS project spend limits](https://docs.aws.amazon.com/accounts/latest/reference/create-spend-limit.html)
-require a qualifying paid project and a minimum of at least $20. On a paid project, set one
-in AWS Settings, under Billing, as the hard stop; the budgets above remain early warnings.
+The application does not install spending controls. Monitor spend in AWS Billing.
 
 For subsequent local deployments, set up a named role profile once. Source sessions
 are temporary. Avoid using root or copying keys into the project.
@@ -212,13 +156,12 @@ For each session, sign in as the trusted operator.
 ```sh
 aws login --profile kindle
 aws sts get-caller-identity --profile kindle-deploy
-AWS_PROFILE=kindle-deploy ./kindle-aws deploy --delivery smtp --schedule
+AWS_PROFILE=kindle-deploy ./kindle-aws deploy
 ```
 
 The deployment role can assume the regional CDK deployment, asset publishing and lookup
-roles, describe the app and bootstrap stacks, and read the encrypted delivery configuration
-for preflight checks. Use the operator profile for the separate Cognito invitation, smoke test,
-configuration, resume and migration commands. The same role trusts the GitHub Actions
+roles and describe the app and bootstrap stacks. Use the operator profile for Google setup
+and smoke testing. The same role trusts the GitHub Actions
 `Deploy AWS library` workflow in the selected repository, on main in the `aws` environment.
 Restrict that environment to main and set its two variables for the target account.
 The workflow must be published before GitHub can run it. Destroying the application stack

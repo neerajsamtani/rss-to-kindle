@@ -2,16 +2,6 @@ name: Deploy AWS library
 
 on:
   workflow_dispatch:
-    inputs:
-      delivery:
-        description: Delivery mode (live modes require encrypted mail configuration)
-        type: choice
-        options: [preview, smtp, ses]
-        required: true
-      schedule:
-        description: Enable six-hour RSS checks
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -39,9 +29,4 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
       - name: Deploy CDK
-        env:
-          DELIVERY: ${{ inputs.delivery }}
-          SCHEDULE: ${{ inputs.schedule && 'yes' || 'no' }}
-        run: |
-          npx --yes aws-cdk@2.1151.0 deploy --ci --require-approval never \
-            -c delivery="$DELIVERY" -c schedule="$SCHEDULE"
+        run: npx --yes aws-cdk@2.1151.0 deploy --ci --require-approval never --previous-parameters

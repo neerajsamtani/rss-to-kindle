@@ -37,7 +37,7 @@ ts() {
 }
 
 mkdir -p "$state_dir"
-# Containers on hosts like Railway have no TUN device, so use userspace networking.
+# Some containers have no TUN device, so use userspace networking.
 tailscaled --tun=userspace-networking --statedir="$state_dir" --socket="$socket" &
 tailscaled_pid=$!
 
