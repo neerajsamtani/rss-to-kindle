@@ -89,3 +89,5 @@ input::file-selector-button { padding: 8px; background: var(--paper); border: 1p
   #preferences .submit-card { padding: 18px; }
   #preferences :is(input, textarea, select) { font-size: 16px; }
 }
+.testing-note { padding: 12px 15px; background: var(--amber-soft); color: #704611; border-radius: 9px; line-height: 1.6; }
+.testing-note a { color: var(--green); font-weight: 600; text-underline-offset: 2px; }
