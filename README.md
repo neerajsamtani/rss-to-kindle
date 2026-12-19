@@ -30,6 +30,15 @@ settings. Docker Compose uses `.env.runtime` as described in the [Docker guide](
 To import Substack cookies later, run `uv run rss-to-kindle substack-login --from-browser chrome`.
 Supported browsers include Chrome, Firefox, Opera, Edge, and Chromium.
 
+The import reports cookies found in the browser, unexpired cookies kept from the local
+`.env`, and missing cookies for custom domains in local `FEEDS` or supplied with `--url`.
+It drops expired entries and labels cookies without an expiry. The report checks cookie
+presence and expiry only. Public feeds need no login. For a missing subscriber-only site,
+open the publication in the same browser profile, sign in there, and rerun the command.
+
+Add `--print` to copy private JSON into **Settings → Substack access** or GitHub Actions
+secrets. Keep that output out of chats, screenshots and logs.
+
 ## Use
 
 ```sh

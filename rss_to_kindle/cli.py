@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import click
+from dotenv import dotenv_values
 
 from .config import (
     ENV_PATH,
@@ -206,19 +207,38 @@ def _email_cookie_expiry(
         click.echo(f"Warning: Failed to send expiry notification email: {e}", err=True)
 
 
-def _echo_cookie_secrets() -> None:
-    """Print the saved cookie values for pasting into GitHub Actions secrets.
-
-    Read back from .env rather than re-serializing so the printed value is always
-    byte-identical to what the workflow will read.
-    """
-    lines = ENV_PATH.read_text().splitlines() if ENV_PATH.exists() else []
-    click.echo("\nPaste these into Settings → Secrets and variables → Actions:")
+def _saved_cookie_data() -> tuple[dict, dict]:
+    """Read only the local file we update, never export unrelated shell secrets."""
+    saved = dotenv_values(ENV_PATH, interpolate=False)
+    entries = []
     for key in ("SUBSTACK_SESSION_COOKIE", "SUBSTACK_CONNECT_COOKIES"):
-        for line in lines:
-            if line.startswith(f"{key}="):
-                click.echo(f"\n{key}")
-                click.echo(line.split("=", 1)[1])
+        try:
+            data = json.loads(saved.get(key) or "{}")
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict):
+            raise click.ClickException(f"Invalid JSON in {key}. Fix .env and retry.")
+        entries.append(data)
+    return entries[0], entries[1]
+
+
+def _usable_cookie(entry: dict, now: float) -> bool:
+    if not isinstance(entry, dict) or not isinstance(entry.get("value"), str) or not entry["value"]:
+        return False
+    expiry = entry.get("expires")
+    return expiry is None or (type(expiry) is int and now < expiry <= 253402300799)
+
+
+def _echo_cookie_secrets(session: dict, publications: dict) -> None:
+    click.echo(
+        "\nPrivate JSON for Settings → Substack access or GitHub Actions secrets. "
+        "Keep these values private.",
+        err=True,
+    )
+    if session:
+        click.echo(f"\nSUBSTACK_SESSION_COOKIE\n{json.dumps(session)}")
+    if publications:
+        click.echo(f"\nSUBSTACK_CONNECT_COOKIES\n{json.dumps(publications)}")
 
 
 def _import_substack_cookie(
@@ -265,47 +285,70 @@ def _import_substack_cookie(
         jar = loader()
     except Exception as e:
         raise click.ClickException(
-            f"Could not read cookies from {browser}: {e}\n"
+            f"Could not read cookies from {browser}.\n"
             "Make sure the browser is closed and try again."
         ) from e
 
-    session_cookie = ""
-    session_expires: int | None = None
-    connect_cookies: dict[str, dict] = {}
+    now = datetime.now(UTC).timestamp()
+    saved_session, saved_publications = _saved_cookie_data()
+    saved = {host: entry for host, entry in saved_publications.items() if host != "substack.com"}
+    if saved_session:
+        saved["substack.com"] = saved_session
+    retained = {host: entry for host, entry in saved.items() if _usable_cookie(entry, now)}
+    removed = saved.keys() - retained.keys()
+    custom_domains = {
+        host
+        for host in feed_domains
+        if host != "substack.com" and not host.endswith(".substack.com")
+    }
+    imported = {}
     for cookie in jar:
-        if cookie.name == "substack.sid" and "substack.com" in cookie.domain:
-            session_cookie = cookie.value
-            session_expires = cookie.expires
-        elif cookie.name == "connect.sid":
-            cookie_domain = cookie.domain.lstrip(".")
-            if cookie_domain in feed_domains:
-                entry: dict = {"value": cookie.value}
-                if cookie.expires is not None:
-                    entry["expires"] = cookie.expires
-                connect_cookies[cookie_domain] = entry
+        host = cookie.domain.lstrip(".").lower()
+        if not (
+            (cookie.name == "substack.sid" and host == "substack.com")
+            or (cookie.name == "connect.sid" and host in custom_domains)
+        ):
+            continue
+        entry = {"value": cookie.value}
+        if cookie.expires is not None:
+            entry["expires"] = cookie.expires
+        if _usable_cookie(entry, now):
+            imported[host] = entry
 
-    if not session_cookie and not connect_cookies:
-        raise click.ClickException(
-            f"No Substack session cookie found in {browser}.\n"
-            "Log into substack.com in that browser first, then re-run this command."
+    merged = retained | imported
+    publications = merged.copy()
+    session = publications.pop("substack.com", {})
+    if session != saved_session:
+        save_cookie_to_env(session.get("value", ""), session.get("expires"))
+    # A first session import can copy placeholder publication cookies from .env.example.
+    if publications != saved_publications or (session and not saved_session):
+        save_connect_cookies_to_env(publications)
+
+    click.echo(f"Substack cookies from {browser} and .env (UTC)")
+    for domain in sorted(removed):
+        click.echo(f"  Removed expired or invalid saved cookie — {domain}")
+    missing = []
+    for domain in ["substack.com", *sorted(custom_domains | publications.keys())]:
+        if domain in merged:
+            source = f"Imported from {browser}" if domain in imported else "Kept from .env"
+            click.echo(f"  {domain} — {source} · {_format_expiry(merged[domain].get('expires'))}")
+        else:
+            missing.append(domain)
+            click.echo(f"  {domain} — No cookie found")
+    click.echo(
+        f"{len(imported)} imported · {len(retained.keys() - imported.keys())} kept · "
+        f"{len(missing)} missing"
+    )
+    if missing:
+        click.echo(
+            "For subscriber-only posts, open each missing site in the same browser profile, "
+            "sign in there and rerun this command. Public feeds need no cookie."
         )
-
-    if session_cookie:
-        save_cookie_to_env(session_cookie, session_expires)
-    if connect_cookies:
-        # Merge with any existing connect cookies (raw JSON format)
-        existing_raw = _load_connect_cookies_raw()
-        existing_raw.update(connect_cookies)
-        save_connect_cookies_to_env(existing_raw)
-
-    click.echo(f"Found Substack login from {browser}:")
-    if session_cookie:
-        click.echo(f"  substack.com — {_format_expiry(session_expires)}")
-    for domain, entry in connect_cookies.items():
-        click.echo(f"  {domain} — {_format_expiry(entry.get('expires'))}")
-    _warn_cookie_expiry(session_expires, connect_cookies)
+    if not imported:
+        raise click.ClickException(f"No current Substack cookies found in {browser}.")
+    _warn_cookie_expiry(session.get("expires"), publications)
     if print_secrets:
-        _echo_cookie_secrets()
+        _echo_cookie_secrets(session, publications)
 
 
 def _check_substack_paywall(raw_html: str, has_cookie: bool) -> None:
@@ -337,7 +380,7 @@ def _check_substack_paywall(raw_html: str, has_cookie: bool) -> None:
     "--print",
     "print_secrets",
     is_flag=True,
-    help="Also print the cookie values for pasting into GitHub Actions secrets.",
+    help="Print private JSON for Substack access settings or GitHub Actions secrets.",
 )
 @click.option(
     "--url",

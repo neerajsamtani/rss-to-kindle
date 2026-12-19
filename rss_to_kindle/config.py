@@ -137,7 +137,7 @@ def _update_existing_env_key(key: str, new_line: str) -> bool:
 def save_cookie_to_env(cookie_value: str, expires: int | None = None) -> None:
     """Write or update SUBSTACK_SESSION_COOKIE as JSON in the .env file."""
     key = "SUBSTACK_SESSION_COOKIE"
-    data: dict = {"value": cookie_value}
+    data: dict = {"value": cookie_value} if cookie_value else {}
     if expires is not None:
         data["expires"] = expires
     new_line = f"{key}={json.dumps(data)}"
