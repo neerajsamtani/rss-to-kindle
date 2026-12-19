@@ -23,10 +23,14 @@ RUN if [ "$RUN_TESTS" = "1" ]; then \
     fi
 RUN rm -rf /build
 
+COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
+
 WORKDIR /app
 
 USER 1000:1000
 
 EXPOSE 8000
 
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--worker-class", "sync", "--timeout", "210", "--graceful-timeout", "210", "--error-logfile", "-", "rss_to_kindle.web:create_app()"]

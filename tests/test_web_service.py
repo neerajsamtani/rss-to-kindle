@@ -8,7 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import jwt
 from click.testing import CliRunner
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from rss_to_kindle.cli import main
 from rss_to_kindle.extractor import LoginRequiredError
@@ -21,7 +23,7 @@ from rss_to_kindle.job_queue import (
     JobStore,
     JobWorker,
 )
-from rss_to_kindle.web import create_app
+from rss_to_kindle.web import CloudflareAccessVerifier, create_app
 
 
 class WebServiceTests(unittest.TestCase):
@@ -311,6 +313,126 @@ os.kill(os.getpid(), 15)
             self.assertEqual(statuses, ["queued", "sent"])
             sent_job = next(job for job in jobs if job["status"] == "sent")
             self.assertEqual(sent_job["url"], started.read_text())
+
+
+TEAM_DOMAIN = "team.cloudflareaccess.com"
+AUDIENCE = "access-audience-tag"
+
+
+class StaticJwks:
+    def __init__(self, key):
+        self.key = key
+
+    def get_signing_key_from_jwt(self, _token):
+        return SimpleNamespace(key=self.key)
+
+
+class CloudflareAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        verifier = CloudflareAccessVerifier(
+            f"https://{TEAM_DOMAIN}/",
+            AUDIENCE,
+            jwks_client=StaticJwks(self.private_key.public_key()),
+        )
+        self.app = create_app(
+            delivery_config={},
+            processor=lambda *_args: SimpleNamespace(title="Article"),
+            database_path=Path(self.temp.name) / "jobs.sqlite3",
+            owner_login="owner@example.com, token-client-id.access",
+            base_path="",
+            drain_timeout=5,
+            auth_mode="cloudflare-access",
+            access_verifier=verifier,
+        )
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.app.extensions["job_worker"].shutdown()
+        self.temp.cleanup()
+
+    def token(self, key=None, **overrides):
+        now = int(time.time())
+        claims = {
+            "email": "Owner@example.com",
+            "aud": [AUDIENCE],
+            "iss": f"https://{TEAM_DOMAIN}",
+            "iat": now,
+            "exp": now + 300,
+        }
+        claims.update(overrides)
+        claims = {name: value for name, value in claims.items() if value is not None}
+        return jwt.encode(claims, key or self.private_key, algorithm="RS256")
+
+    def get_index(self, token=None, **headers):
+        if token is not None:
+            headers["Cf-Access-Jwt-Assertion"] = token
+        response = self.client.get("/", headers=headers)
+        response.close()
+        return response.status_code
+
+    def test_valid_owner_and_service_tokens_are_accepted(self):
+        self.assertEqual(self.get_index(self.token()), 200)
+        service_token = self.token(email=None, common_name="token-client-id.access")
+        self.assertEqual(self.get_index(service_token), 200)
+
+    def test_missing_forged_and_mismatched_tokens_are_rejected(self):
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        rejected = {
+            "missing": None,
+            "garbage": "not-a-jwt",
+            "other owner": self.token(email="intruder@example.com"),
+            "wrong signing key": self.token(key=other_key),
+            "wrong audience": self.token(aud=["another-application"]),
+            "wrong issuer": self.token(iss="https://other.cloudflareaccess.com"),
+            "expired": self.token(iat=int(time.time()) - 600, exp=int(time.time()) - 300),
+            "no expiry": self.token(exp=None),
+            "no identity": self.token(email=None),
+        }
+        for name, token in rejected.items():
+            with self.subTest(name):
+                self.assertEqual(self.get_index(token), 403)
+
+    def test_tailscale_header_is_ignored(self):
+        self.assertEqual(self.get_index(**{"Tailscale-User-Login": "owner@example.com"}), 403)
+
+    def test_post_still_requires_same_origin(self):
+        response = self.client.post(
+            "/api/jobs",
+            json={"url": "https://example.com/article"},
+            headers={
+                "Cf-Access-Jwt-Assertion": self.token(),
+                "Origin": "https://attacker.example",
+                "Idempotency-Key": "submission-key-00000001",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.app.extensions["job_store"].recent(), [])
+
+
+class AuthModeConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def make_app(self, **kwargs):
+        return create_app(
+            database_path=Path(self.temp.name) / "jobs.sqlite3",
+            start_worker=False,
+            owner_login="owner@example.com",
+            **kwargs,
+        )
+
+    def test_unknown_auth_mode_fails_at_startup(self):
+        with self.assertRaises(ValueError):
+            self.make_app(auth_mode="tailscal")
+
+    def test_cloudflare_mode_without_access_settings_is_unavailable(self):
+        with patch.dict("os.environ", {"CF_ACCESS_TEAM_DOMAIN": "", "CF_ACCESS_AUD": ""}):
+            app = self.make_app(auth_mode="cloudflare-access")
+        response = app.test_client().get("/")
+        self.assertEqual(response.status_code, 503)
 
 
 class PreviewCliTests(unittest.TestCase):
