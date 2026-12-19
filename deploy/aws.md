@@ -136,7 +136,7 @@ before retrying. Saving settings may require resubmitting queued work.
 Run `./kindle-aws operations --github-repo YOUR_OWNER/YOUR_REPO` as an administrator
 with an authenticated GitHub CLI. This stack assumes there is no preexisting GitHub
 OIDC provider. It trusts the current IAM user or managed operator role and the selected
-repository's manual main-branch workflow. Use `--operator IAM_USER` to select another
+repository's main-branch deployment workflow. Use `--operator IAM_USER` to select another
 IAM user. The CDK CloudFormation execution role has broad permissions, so only trust
 administrators and a protected repository. Configure the GitHub environment named
 `aws` with `AWS_REGION` and `AWS_DEPLOY_ROLE_ARN`, restricted to main.
@@ -162,12 +162,26 @@ aws sts get-caller-identity --profile kindle-deploy
 AWS_PROFILE=kindle-deploy ./kindle-aws deploy
 ```
 
+## GitHub Actions deployment
+
+The **Deploy AWS library** workflow runs lint, tests and CDK synthesis on pull requests
+to `main`. Each push to `main`, including a merge, reruns the checks. Once both jobs
+pass, the deployment job uses GitHub OIDC to assume the deployment role and deploy
+the application stack with its existing parameters. A manual run from `main` follows
+the same checks. Deployments run one at a time and skip superseded commits.
+
+Create the operations stack above and bootstrap the target region first. In GitHub,
+restrict the `aws` environment to the `main` branch and set `AWS_REGION` and
+`AWS_DEPLOY_ROLE_ARN` as environment variables. Use the operations stack's
+`DeployRoleArn` output. Keep the workflow name and environment in sync with the
+role's trust policy. Only the deployment job requests an OIDC token. Protect `main`
+against unreviewed changes because a push can change infrastructure.
+
 The deployment role can assume the regional CDK deployment, asset publishing and lookup
 roles and describe the app and bootstrap stacks. Use the operator profile for Google setup
-and smoke testing. The same role trusts the GitHub Actions
-`Deploy AWS library` workflow in the selected repository, on main in the `aws` environment.
-Restrict that environment to main and set its two variables for the target account.
-The workflow must be published before GitHub can run it. Destroying the application stack
+and smoke testing. The independent **Fetch & Send Articles** workflow can remain disabled.
+
+Destroying the application stack
 leaves the operations stack in place. To remove it, run
 `npx --yes aws-cdk@2.1151.0 --app 'uv run --frozen --group aws python -m infra.operations' destroy RssToKindleOperations`.
 Check for other consumers of the GitHub OIDC provider before deletion.

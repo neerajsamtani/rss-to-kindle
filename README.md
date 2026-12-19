@@ -66,9 +66,15 @@ Password-protected PDFs and documents over 400 pages are not converted.
 
 ## GitHub Actions
 
-The included workflow runs `fetch` every six hours and can also be started manually from the
-Actions tab. Enable Actions after forking, then add these repository secrets under **Settings →
-Secrets and variables → Actions**:
+**Deploy AWS library** runs checks on pull requests to `main`. After a merge or direct push
+to `main`, it runs those checks again and deploys the passing revision with CDK.
+[Configure the AWS role and GitHub environment](deploy/aws.md#github-actions-deployment)
+before enabling deployments in a fork.
+
+**Fetch & Send Articles** is a separate, optional workflow. When enabled, it runs `fetch`
+every six hours and can also be started manually. Leave it disabled if AWS polls the same
+feeds to avoid duplicate deliveries. To use it, add these repository secrets under
+**Settings → Secrets and variables → Actions**.
 
 | Secret | Description |
 |---|---|
