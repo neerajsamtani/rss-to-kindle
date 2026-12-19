@@ -90,10 +90,7 @@ curl -fsS -H 'Tailscale-User-Login: you@example.com' \
   http://127.0.0.1:8000/api/jobs
 ```
 
-By default (`WEB_AUTH_MODE=tailscale`) the app trusts `Tailscale-User-Login` only when a trusted
-private proxy supplies it. Keep the service behind that proxy; the header alone is not
-authentication. For a public host, set `WEB_AUTH_MODE=cloudflare-access` with
-`CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`; the app then verifies Cloudflare Access's signed
-JWT and matches its email against `WEB_OWNER_LOGIN`. See the
-[Docker deployment guide](deploy/README.md) for a generic deployment outline and the
-[Railway guide](deploy/railway.md) for a public deployment behind Cloudflare Access.
+The app trusts `Tailscale-User-Login` only when a trusted private proxy supplies it. Keep the
+service behind that proxy; the header alone is not authentication. See the
+[Docker deployment guide](deploy/README.md) for a generic deployment outline, and the
+[Railway guide](deploy/railway.md) to run it on Railway behind Tailscale Serve.

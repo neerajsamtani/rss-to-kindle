@@ -17,7 +17,6 @@ dependencies = [
     "readability-lxml>=0.8.4.1",
     "browser-cookie3>=0.19.1",
     "pypdfium2>=5.0",
-    "pyjwt[crypto]>=2.10",
 ]
 
 [build-system]

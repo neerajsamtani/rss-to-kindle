@@ -1,59 +1,15 @@
 """Authenticated web interface for submitting articles to Kindle."""
 
-import logging
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import jwt
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from .job_queue import IdempotencyConflict, JobStore, JobWorker
 from .state import STATE_DIR
-
-logger = logging.getLogger(__name__)
-
-AUTH_MODES = frozenset({"tailscale", "cloudflare-access"})
-
-
-class CloudflareAccessVerifier:
-    """Verify Cloudflare Access JWTs and return the authenticated identity."""
-
-    def __init__(self, team_domain: str, audience: str, jwks_client=None):
-        domain = team_domain.strip().removeprefix("https://").strip("/")
-        if not domain or not audience.strip():
-            raise ValueError("Cloudflare Access team domain and audience are required.")
-        self.issuer = f"https://{domain}"
-        self.audience = audience.strip()
-        self._jwks = jwks_client or jwt.PyJWKClient(
-            f"{self.issuer}/cdn-cgi/access/certs", cache_keys=True, timeout=5
-        )
-
-    def identity(self, token: str) -> str:
-        """Return the user email, or the client ID for service tokens."""
-        signing_key = self._jwks.get_signing_key_from_jwt(token)
-        claims = jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=["RS256"],
-            audience=self.audience,
-            issuer=self.issuer,
-            options={"require": ["exp", "iat", "aud", "iss"]},
-        )
-        identity = claims.get("email") or claims.get("common_name")
-        if not isinstance(identity, str) or not identity.strip():
-            raise jwt.InvalidTokenError("Token has no email or service token identity.")
-        return identity
-
-
-def _access_verifier_from_env() -> CloudflareAccessVerifier | None:
-    team_domain = os.getenv("CF_ACCESS_TEAM_DOMAIN", "")
-    audience = os.getenv("CF_ACCESS_AUD", "")
-    if not team_domain.strip() or not audience.strip():
-        return None
-    return CloudflareAccessVerifier(team_domain, audience)
 
 
 def _process_url(url: str, config: dict, on_stage=None):
@@ -114,8 +70,6 @@ def create_app(
     owner_login: str | None = None,
     base_path: str | None = None,
     drain_timeout: float | None = None,
-    auth_mode: str | None = None,
-    access_verifier: CloudflareAccessVerifier | None = None,
 ) -> Flask:
     """Create the WSGI app, persistent job store, and optional single worker."""
     load_dotenv()
@@ -133,13 +87,6 @@ def create_app(
     app.config["WEB_OWNER_LOGINS"] = {
         value.strip().casefold() for value in raw_owner.split(",") if value.strip()
     }
-    mode = auth_mode if auth_mode is not None else os.getenv("WEB_AUTH_MODE", "tailscale")
-    mode = mode.strip().lower()
-    # Fail at startup rather than fall back to trusting a header that may be client-supplied.
-    if mode not in AUTH_MODES:
-        raise ValueError(f"WEB_AUTH_MODE must be one of: {', '.join(sorted(AUTH_MODES))}.")
-    if mode == "cloudflare-access" and access_verifier is None:
-        access_verifier = _access_verifier_from_env()
 
     store = JobStore(_db_path(database_path))
     worker = None
@@ -156,18 +103,10 @@ def create_app(
         if request.endpoint == "health" or request.endpoint == "static":
             return None
         allowed_logins = app.config["WEB_OWNER_LOGINS"]
-        if not allowed_logins or (mode == "cloudflare-access" and access_verifier is None):
+        if not allowed_logins:
             return jsonify(error="Web owner access is not configured."), 503
-        if mode == "tailscale":
-            login = request.headers.get("Tailscale-User-Login", "")
-        else:
-            token = request.headers.get("Cf-Access-Jwt-Assertion", "")
-            try:
-                login = access_verifier.identity(token) if token else ""
-            except jwt.PyJWTError as error:
-                logger.warning("Rejected Cloudflare Access token: %s", error)
-                login = ""
-        if login.strip().casefold() not in allowed_logins:
+        login = request.headers.get("Tailscale-User-Login", "").strip().casefold()
+        if login not in allowed_logins:
             return jsonify(error="Forbidden."), 403
         if request.method == "POST" and not _same_origin():
             return jsonify(error="This request must come from the same site."), 403

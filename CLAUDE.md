@@ -21,10 +21,10 @@ uv run rss-to-kindle preview paper.pdf
 ```
 
 For a local web service, bind Gunicorn to `127.0.0.1`, use one worker, and configure
-`WEB_OWNER_LOGIN`. `WEB_AUTH_MODE` selects authentication: `tailscale` (default) trusts
-`Tailscale-User-Login` only when it comes from a trusted private proxy, and `cloudflare-access`
-verifies the Cloudflare Access JWT for public hosts. Docker deployment instructions are in
-[deploy/README.md](deploy/README.md); Railway instructions are in [deploy/railway.md](deploy/railway.md).
+`WEB_OWNER_LOGIN`. The web app trusts `Tailscale-User-Login` only when it comes from a trusted
+private proxy. Docker deployment instructions are in [deploy/README.md](deploy/README.md);
+Railway instructions, with Tailscale Serve inside the container, are in
+[deploy/railway.md](deploy/railway.md).
 
 ## Tests and lint
 
