@@ -19,8 +19,20 @@ class FeedArticle:
 
 def fetch_feed(feed_url: str) -> list[FeedArticle]:
     """Parse an RSS feed and return a list of articles."""
-    feed = feedparser.parse(feed_url)
+    return _articles(feedparser.parse(feed_url), feed_url)
 
+
+def parse_feed(content: bytes, feed_url: str) -> list[FeedArticle]:
+    """Parse downloaded data without letting feedparser open a URL or local path."""
+    from io import BytesIO
+
+    return _articles(
+        feedparser.parse(BytesIO(content), response_headers={"content-location": feed_url}),
+        feed_url,
+    )
+
+
+def _articles(feed: feedparser.FeedParserDict, feed_url: str) -> list[FeedArticle]:
     if feed.bozo and not feed.entries:
         raise RuntimeError(f"Failed to parse feed: {feed_url} — {feed.bozo_exception}")
 

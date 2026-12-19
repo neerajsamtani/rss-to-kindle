@@ -1,0 +1,238 @@
+const $ = id => document.getElementById(id);
+const storage = sessionStorage;
+const redirect = location.origin + "/";
+let config, mode, cursor, timer, section = "activity", items = [], generation = 0;
+
+function notice(message = "") {
+  $("notice").textContent = message;
+  $("notice").hidden = !message;
+}
+
+function action(element, handler, event = "click") {
+  element.addEventListener(event, async e => {
+    e.preventDefault();
+    const button = e.submitter || element;
+    button.disabled = true;
+    notice();
+    try { await handler(); }
+    catch (error) { notice(error.message); }
+    finally { button.disabled = button.id === "upload" && !$("file").files.length; }
+  });
+}
+
+function encode(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+async function signIn() {
+  if (storage.token) {
+    storage.clear();
+    location.assign(config.login + "/logout?" + new URLSearchParams({
+      client_id: config.client, logout_uri: redirect
+    }));
+    return;
+  }
+  storage.state = crypto.randomUUID();
+  storage.verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(storage.verifier));
+  location.assign(config.login + "/oauth2/authorize?" + new URLSearchParams({
+    response_type: "code", scope: "openid", client_id: config.client, redirect_uri: redirect,
+    state: storage.state, code_challenge_method: "S256", code_challenge: encode(challenge)
+  }));
+}
+
+async function authenticate() {
+  const params = new URLSearchParams(location.search);
+  if (params.has("code") || params.has("error")) {
+    history.replaceState(null, "", "/");
+    if (!storage.state || params.get("state") !== storage.state || !params.has("code"))
+      throw Error("Sign-in was interrupted. Please sign in again.");
+    storage.removeItem("state");
+    const response = await fetch(config.login + "/oauth2/token", {
+      method: "POST", body: new URLSearchParams({
+        grant_type: "authorization_code", client_id: config.client, redirect_uri: redirect,
+        code: params.get("code"), code_verifier: storage.verifier
+      })
+    });
+    storage.removeItem("verifier");
+    if (!response.ok) throw Error("Sign-in expired. Please sign in again.");
+    storage.token = (await response.json()).access_token;
+  }
+  if (storage.token) {
+    $("account").textContent = "Sign out";
+    await refresh();
+    $("workspace").hidden = false;
+  }
+}
+
+async function api(path, method = "GET", body) {
+  const response = await fetch(config.api + path, {
+    method, headers: { Authorization: "Bearer " + storage.token, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (response.status === 401 || response.status === 403) {
+    storage.clear();
+    $("workspace").hidden = true;
+    $("account").textContent = "Sign in";
+    throw Error("Session expired. Please sign in again.");
+  }
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || "Request failed. Try again.");
+  return result;
+}
+
+function node(tag, text, className) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = className;
+  return el;
+}
+
+function card(item) {
+  const row = node("li", "", "job-card");
+  const main = node("div", "", "job-main");
+  const side = node("div", "", "job-side");
+  const controls = node("div", "", "actions");
+  const add = (label, handler) => {
+    const button = node("button", label, "quiet");
+    action(button, handler);
+    controls.append(button);
+  };
+  main.append(node("h3", item.title || item.url || "PDF upload", ""));
+  if (section === "feeds") {
+    const path = "/feeds/" + item.id;
+    main.append(node("p", !item.enabled ? "Paused" : item.checked ?
+      "Last checked " + new Date(item.checked).toLocaleString() : "Waiting for first check", "job-note"));
+    if (item.enabled) add("Check now", async () => {
+      await api(path, "POST");
+      notice("Feed check queued. New articles will appear in Activity.");
+      setTimeout(() => refresh().catch(e => notice(e.message)), 4000);
+    });
+    add(item.enabled ? "Pause" : "Resume", async () => {
+      await api(path, "PATCH", {enabled: !item.enabled});
+      await refresh();
+    });
+    add("Remove", async () => {
+      if (confirm("Remove this feed? Existing books will stay in your library.")) {
+        await api(path, "DELETE");
+        await refresh();
+      }
+    });
+  } else {
+    main.append(node("p", item.source + " · " + new Date(item.created).toLocaleString(), "job-note"));
+    side.append(node("span", item.status, "status-pill status-" + item.status));
+    if (item.downloadable) {
+      add("Download", async () => {
+        const {download} = await api("/jobs/" + item.id);
+        if (!download) throw Error("This book has expired.");
+        location.assign(download);
+      });
+      if (mode !== "preview") add("Send again", async () => {
+        if (confirm("Send another copy to your Kindle?")) await submit({original: item.id});
+      });
+    } else if (item.url && ["failed", "interrupted", "uncertain"].includes(item.status)) {
+      add("Use link", () => { $("link").value = item.url; $("link").focus(); });
+    }
+  }
+  if (item.error) main.append(node("p", item.error, "job-note detail-error"));
+  side.append(controls);
+  row.append(main, side);
+  return row;
+}
+
+async function refresh(older = false) {
+  clearTimeout(timer);
+  const current = ++generation;
+  const settings = section === "settings";
+  $("rows").hidden = settings;
+  $("preferences").hidden = !settings;
+  $("more").hidden = true;
+  if (settings) {
+    const info = await api("/settings");
+    if (current !== generation) return;
+    $("destination").textContent = info.recipient ? "Kindle address · " + info.recipient :
+      "No Kindle address configured.";
+    $("polling").textContent = $("schedule").textContent;
+    $("cookies").textContent = !info.cookies ? "No Substack cookies configured." :
+      info.expiry ? "Earliest Substack cookie expiry · " + new Date(info.expiry * 1000).toLocaleDateString() :
+      "Substack cookies configured. Expiry date unknown.";
+    $("cookies").classList.toggle("detail-error", Boolean(info.expiry && info.expiry * 1000 < Date.now() + 7 * 86400000));
+    return;
+  }
+  const feeds = section === "feeds";
+  const page = await api(feeds ? "/feeds" : "/jobs" + (older ? "?cursor=" + cursor : ""));
+  if (current !== generation) return;
+  if (!feeds) {
+    mode = page.mode;
+    $("mode").textContent = mode === "preview" ? "Preview mode" : "Delivery via " + mode;
+    $("description").textContent = mode === "preview"
+      ? "Books are available for 30 days. Email is off."
+      : "New books are emailed to your Kindle and available here for 30 days.";
+    $("send").textContent = mode === "preview" ? "Create EPUB" : "Send to Kindle";
+    $("schedule").textContent = page.scheduled ?
+      "Active feeds are checked every six hours." : "Automatic checks are off. Use Check now to run a feed.";
+  }
+  items = older ? items.concat(page.jobs) : page.feeds || page.jobs;
+  cursor = page.cursor;
+  const shown = section === "library" ? items.filter(item => item.downloadable) : items;
+  $("rows").replaceChildren(...shown.map(card));
+  if (!shown.length) $("rows").append(node("li", feeds ? "Add a feed to start collecting articles." :
+    section === "library" ? "No saved books on this page." : "Your first request will appear here.", "empty-history"));
+  $("more").hidden = !cursor;
+  if (!feeds && !older && items.some(item =>
+      ["queued","fetching","extracting","building","sending"].includes(item.status)))
+    timer = setTimeout(() => refresh().catch(e => notice(e.message)), 3000);
+}
+
+async function switchTo(next) {
+  section = next;
+  document.querySelectorAll("nav button").forEach(button =>
+    button.setAttribute("aria-pressed", button.id === next));
+  $("subscribe").hidden = next !== "feeds";
+  await refresh();
+}
+
+async function submit(fields) {
+  const key = JSON.stringify(fields);
+  if (storage.fields !== key) {
+    storage.fields = key;
+    storage.request = crypto.randomUUID();
+  }
+  const job = await api("/jobs", "POST", {...fields, request_id: storage.request});
+  storage.removeItem("fields");
+  $("link").value = "";
+  notice("Request accepted. Check Activity for progress.");
+  await switchTo("activity");
+  // DynamoDB secondary indexes can lag the successful write.
+  if (!items.some(item => item.id === job.id))
+    timer = setTimeout(() => refresh().catch(e => notice(e.message)), 2000);
+}
+
+action($("account"), signIn);
+action($("submit"), () => submit({url: $("link").value.trim()}), "submit");
+action($("subscribe"), async () => {
+  await api("/feeds", "POST", {url: $("feed").value.trim()});
+  $("feed").value = "";
+  await refresh();
+}, "submit");
+$("file").onchange = () => { $("upload").disabled = !$("file").files.length; };
+action($("upload"), async () => {
+  const file = $("file").files[0];
+  if (!file || file.size > 50 * 1024 ** 2) throw Error("Choose a PDF up to 50 MiB.");
+  const post = await api("/uploads", "POST");
+  const body = new FormData();
+  for (const [key,value] of Object.entries(post.fields)) body.append(key,value);
+  body.append("file", file);
+  const response = await fetch(post.url, {method:"POST", body});
+  if (!response.ok) throw Error("PDF upload failed. Try again.");
+  await submit({upload:post.upload});
+  $("file").value = "";
+});
+document.querySelectorAll("nav button").forEach(button => action(button, () => switchTo(button.id)));
+action($("more"), () => refresh(true));
+fetch("config.json").then(response => response.json()).then(async settings => {
+  config = settings;
+  $("account").disabled = false;
+  await authenticate();
+}).catch(error => notice(error.message));

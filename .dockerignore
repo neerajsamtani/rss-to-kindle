@@ -11,3 +11,6 @@ dist
 build
 .DS_Store
 /.local-infra
+
+.aws-build
+cdk.out

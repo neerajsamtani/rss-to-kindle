@@ -26,6 +26,11 @@ private proxy. Docker deployment instructions are in [deploy/README.md](deploy/R
 Railway instructions, with Tailscale Serve inside the container, are in
 [deploy/railway.md](deploy/railway.md).
 
+The optional AWS deployment uses the CDK stack in `infra/app.py`, the static client in
+`infra/site/` and handlers in `rss_to_kindle/cloud/`. See [deploy/aws.md](deploy/aws.md)
+for deployment, migration and smoke testing. Run the additional suite with
+`uv run --group aws python -m unittest discover -s infra/tests -v`.
+
 ## Tests and lint
 
 The unittest suite covers configuration, extraction and pipeline behavior, PDF reflow, and the

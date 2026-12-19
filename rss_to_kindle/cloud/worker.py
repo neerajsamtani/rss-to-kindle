@@ -1,0 +1,144 @@
+import json
+import os
+import smtplib
+import ssl
+import time
+from email.policy import SMTP
+from urllib.parse import quote
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from ..extractor import (
+    EmptyArticleError,
+    LoginRequiredError,
+    SubscriptionRequiredError,
+    extract_url_article,
+)
+from ..fetcher import MAX_PDF_BYTES, HTTPStatusError, UnsafeURL, is_pdf
+from ..kindle import build_epub, epub_message
+from ..pdf import extract_pdf_article
+from . import store
+
+
+def settings() -> dict:
+    client = boto3.client("ssm")
+    try:
+        parameter = client.get_parameter(Name=os.environ["CONFIG"], WithDecryption=True)
+    except client.exceptions.ParameterNotFound:
+        return {}
+    return json.loads(parameter["Parameter"]["Value"])
+
+
+def prepare(job: dict, config: dict) -> tuple[str, bytes]:
+    def stage(status):
+        if status != job["status"]:
+            store.update(job, status)
+
+    if "original" in job:
+        original = store.get(job["original"])
+        obj = store.books().get_object(Bucket=os.environ["BUCKET"], Key=original["book"])
+        return original["title"], obj["Body"].read()
+    if "upload" in job:
+        obj = store.books().get_object(Bucket=os.environ["BUCKET"], Key="uploads/" + job["upload"])
+        data = obj["Body"].read(MAX_PDF_BYTES + 1)
+        if len(data) > MAX_PDF_BYTES or not is_pdf(data, ""):
+            raise EmptyArticleError("Upload a valid PDF up to 50 MiB.")
+        stage("extracting")
+        article = extract_pdf_article(data, "upload.pdf")
+    else:
+        config.update({k: v for k, v in job.items() if k.startswith("feed_")})
+        article = extract_url_article(job["url"], config, on_stage=stage)
+    stage("building")
+    return article.title[:512], build_epub(article)
+
+
+def deliver(job: dict, config: dict, title: str, data: bytes) -> None:
+    sender, recipient = config["sender_email"], config["kindle_email"]
+    msg = epub_message(title, data, recipient, sender)
+    if job["mode"] == "ses":
+        # SDK retries after a lost response could send a second book.
+        ses = boto3.client("sesv2", config=Config(retries={"total_max_attempts": 1}))
+        raw = msg.as_bytes(policy=SMTP)
+        store.update(job, "sending")
+        ses.send_email(
+            FromEmailAddress=sender,
+            Destination={"ToAddresses": [recipient]},
+            Content={"Raw": {"Data": raw}},
+        )
+    elif job["mode"] == "smtp":
+        with smtplib.SMTP(config["smtp_host"], config["smtp_port"], timeout=30) as server:
+            server.starttls(context=ssl.create_default_context())
+            server.login(sender, config["sender_password"])
+            store.update(job, "sending")
+            server.send_message(msg)
+    else:
+        raise ValueError("Unknown transport")
+    store.update(job, "sent")
+
+
+def process(job: dict) -> None:
+    if job["mode"] != os.environ["DELIVERY"]:
+        store.update(job, "failed", error="Delivery mode changed. Submit a new request.")
+        return
+    config = settings()
+    title, data = prepare(job, config)
+    key = f"books/{job['id']}.epub"
+    store.books().put_object(
+        Bucket=os.environ["BUCKET"],
+        Key=key,
+        Body=data,
+        ContentType="application/epub+zip",
+        ContentDisposition=f"attachment; filename*=UTF-8''{quote(title[:100], safe='')}.epub",
+    )
+    store.update(job, "building", title=title, book=key, expires=int(time.time()) + 30 * 86400)
+    if job["mode"] == "preview":
+        store.update(job, "ready")
+    else:
+        deliver(job, config, title, data)
+
+
+def worker(event, context) -> None:
+    # The event source mapping deliberately uses one message per invocation.
+    (record,) = event["Records"]
+    attempt = int(record["attributes"]["ApproximateReceiveCount"])
+    job = store.claim(record["body"], attempt)
+    if not job:
+        return
+    try:
+        process(job)
+    except (EmptyArticleError, LoginRequiredError, SubscriptionRequiredError, UnsafeURL) as exc:
+        store.update(job, "failed", error=str(exc)[:512])
+    except Exception as exc:
+        print(f"Job {job['id']} failed at {job['status']} ({type(exc).__name__})")
+        if job["status"] == "sending":
+            if isinstance(
+                exc,
+                smtplib.SMTPRecipientsRefused | smtplib.SMTPDataError | smtplib.SMTPSenderRefused,
+            ) or (
+                isinstance(exc, ClientError)
+                and exc.response["ResponseMetadata"]["HTTPStatusCode"] < 500
+            ):
+                store.update(
+                    job, "failed", error="Email rejected. Check sender, recipient and size."
+                )
+            else:
+                store.update(job, "uncertain", error=store.UNCERTAIN)
+            return
+        if (
+            isinstance(exc, HTTPStatusError)
+            and exc.status_code < 500
+            and exc.status_code not in (408, 429)
+        ):
+            store.update(job, "failed", error=f"Article returned HTTP {exc.status_code}.")
+            return
+        exhausted = attempt >= 3
+        store.update(
+            job,
+            "failed" if exhausted else "retrying",
+            error="Processing failed. Check the source and delivery settings."
+            if exhausted
+            else "Temporary error. A retry is scheduled.",
+        )
+        raise RuntimeError("Processing failed before sending") from None

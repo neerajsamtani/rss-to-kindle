@@ -490,9 +490,9 @@ def extract_url_article(
     try:
         article = extract_article(
             raw_html,
-            author=UNKNOWN_AUTHOR,
-            published="",
-            is_substack=looks_like_substack,
+            author=config.get("feed_author") or UNKNOWN_AUTHOR,
+            published=config.get("feed_published", ""),
+            is_substack=looks_like_substack or config.get("feed_substack", False),
             url=page.url,
         )
     except (PublicFetchError, UnsafeURL):

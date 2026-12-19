@@ -1,0 +1,7 @@
+{
+  "app": "uv run --frozen --group aws python -m infra.app",
+  "context": {
+    "@aws-cdk/aws-s3:publicAccessBlockedByDefault": true,
+    "@aws-cdk/aws-lambda:useCdkManagedLogGroup": true
+  }
+}

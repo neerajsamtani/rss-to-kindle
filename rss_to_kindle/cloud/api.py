@@ -1,0 +1,171 @@
+"""HTTP API v2, protected by a Cognito access-token authorizer."""
+
+import json
+import os
+import re
+import time
+import uuid
+from urllib.parse import urlsplit
+
+import boto3
+from boto3.dynamodb.conditions import Key
+
+from ..fetcher import MAX_PDF_BYTES
+from . import store
+
+
+def public(job: dict) -> dict:
+    keys = ("id", "status", "source", "created", "updated", "title", "url", "error", "mode")
+    result = {k: job[k] for k in keys if k in job}
+    result["downloadable"] = bool(job.get("book") and job["expires"] > time.time())
+    return result
+
+
+def url(data: dict) -> str:
+    value = data.get("url")
+    if isinstance(value, str) and len(value) <= 4096:
+        try:
+            parsed = urlsplit(value)
+            if (
+                parsed.scheme in ("http", "https")
+                and parsed.hostname
+                and parsed.username is None
+                and parsed.port in (None, 80, 443)
+            ):
+                return value.strip()
+        except ValueError:
+            pass
+    raise ValueError("Enter a public HTTP or HTTPS URL.")
+
+
+def identifier(value) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", value):
+        raise ValueError("Invalid request identifier.")
+    return value
+
+
+def route(method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
+    bucket = os.environ["BUCKET"]
+    if path == "/jobs" and method == "GET":
+        options = {}
+        if "cursor" in query:
+            previous = store.get(identifier(query["cursor"]))
+            if previous:
+                options["ExclusiveStartKey"] = {
+                    k: previous[k] for k in ("id", "history", "created")
+                }
+        page = store.jobs().query(
+            IndexName="history",
+            KeyConditionExpression=Key("history").eq("all"),
+            ScanIndexForward=False,
+            Limit=30,
+            **options,
+        )
+        return 200, {
+            "jobs": [public(item) for item in page["Items"]],
+            "cursor": page.get("LastEvaluatedKey", {}).get("id"),
+            "mode": os.environ["DELIVERY"],
+            "scheduled": os.environ["SCHEDULED"] == "yes",
+        }
+    if path == "/settings" and method == "GET":
+        info = store.get("settings") or {}
+        return 200, {
+            "recipient": info.get("recipient", ""),
+            "cookies": info.get("cookies", False),
+            "expiry": int(info.get("expiry", 0)),
+            "updated": info.get("updated"),
+        }
+    if path == "/uploads" and method == "POST":
+        upload = uuid.uuid4().hex
+        post = store.books().generate_presigned_post(
+            Bucket=bucket,
+            Key="uploads/" + upload,
+            ExpiresIn=300,
+            Conditions=[["content-length-range", 1, MAX_PDF_BYTES]],
+        )
+        return 200, {"upload": upload, **post}
+    if path == "/jobs" and method == "POST":
+        key = identifier(data.get("request_id"))
+        if "upload" in data:
+            upload = identifier(data["upload"])
+            item = store.enqueue("upload", key, upload=upload)
+        elif "original" in data:
+            original = store.get(identifier(data["original"]))
+            if not original or not public(original)["downloadable"]:
+                return 404, {"error": "This book is no longer available."}
+            item = store.enqueue("resend", key, original=original["id"])
+        else:
+            item = store.enqueue("manual", key, url=url(data))
+        return 202, public(item)
+    if path.startswith("/jobs/") and method == "GET":
+        item = store.get(identifier(path.removeprefix("/jobs/")))
+        if item:
+            result = public(item)
+            if result["downloadable"]:
+                result["download"] = store.books().generate_presigned_url(
+                    "get_object", Params={"Bucket": bucket, "Key": item["book"]}, ExpiresIn=300
+                )
+            return 200, result
+    if path == "/feeds" and method == "GET":
+        return 200, {"feeds": store.all_feeds()}
+    if path == "/feeds" and method == "POST":
+        address = url(data)
+        item = {"id": store.digest(address), "url": address, "enabled": True}
+        table = store.feeds()
+        try:
+            table.put_item(Item=item, ConditionExpression="attribute_not_exists(id)")
+        except table.meta.client.exceptions.ConditionalCheckFailedException:
+            return 409, {"error": "Feed already exists."}
+        return 201, item
+    if path.startswith("/feeds/"):
+        key = {"id": identifier(path.removeprefix("/feeds/"))}
+        table = store.feeds()
+        if method == "DELETE":
+            table.delete_item(Key=key)
+            return 200, {}
+        if method == "PATCH" and isinstance(data.get("enabled"), bool):
+            try:
+                table.update_item(
+                    Key=key,
+                    ConditionExpression="attribute_exists(id)",
+                    UpdateExpression="SET enabled=:state",
+                    ExpressionAttributeValues={":state": data["enabled"]},
+                )
+                return 200, {}
+            except table.meta.client.exceptions.ConditionalCheckFailedException:
+                pass
+        if method == "POST":
+            boto3.client("lambda").invoke(
+                FunctionName=os.environ["POLLER"],
+                InvocationType="Event",
+                Payload=json.dumps({"feed_id": key["id"]}).encode(),
+            )
+            return 202, {}
+    return 404, {"error": "Resource not found."}
+
+
+def api(event, context) -> dict:
+    request = event["requestContext"]
+    claims = request.get("authorizer", {}).get("jwt", {}).get("claims", {})
+    if claims.get("token_use") != "access" or not claims.get("sub"):
+        return {"statusCode": 403, "body": "{}"}
+    try:
+        raw = event.get("body") or "{}"
+        if len(raw) > 8192 or event.get("isBase64Encoded"):
+            raise ValueError("Use the PDF upload form for files.")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object.")
+        status, result = route(
+            request["http"]["method"],
+            event["rawPath"],
+            data,
+            event.get("queryStringParameters") or {},
+        )
+    except ValueError as exc:
+        status, result = 400, {"error": str(exc)}
+    return {
+        "statusCode": status,
+        "headers": {"content-type": "application/json", "cache-control": "no-store"},
+        "body": json.dumps(result),
+    }

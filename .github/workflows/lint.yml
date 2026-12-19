@@ -31,3 +31,18 @@ jobs:
 
       - name: Run unit tests
         run: uv run python -m unittest discover -s tests -q
+
+  aws:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: uv sync --frozen --group aws --python 3.12
+      - run: uv run --frozen --group aws python -m unittest discover -s infra/tests -q
+      - run: node --check infra/site/library.js
+      - run: npx --yes aws-cdk@2.1151.0 synth --quiet
+        env:
+          AWS_EC2_METADATA_DISABLED: "true"

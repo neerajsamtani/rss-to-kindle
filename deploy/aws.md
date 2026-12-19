@@ -1,0 +1,194 @@
+# Deploy RSS to Kindle with AWS CDK
+
+This is a single-owner library. CloudFront serves a public sign-in page, and the HTTP API
+requires Cognito access tokens. Self-registration is disabled. Everyone an AWS administrator
+adds to this user pool has the same access to the library and the configured Kindle.
+Keep the existing Tailscale deployment if you need a network-private endpoint.
+
+## First deployment
+
+Use Python 3.12, uv, Node 22 with npm, and AWS CLI v2. From the repository root, select a named
+AWS profile with a configured region and permission to bootstrap and deploy CDK. Prefer a
+non-root IAM role. For example, with a console sign-in profile for an AWS project:
+
+```sh
+export AWS_PROFILE=kindle
+export AWS_DEFAULT_REGION=us-east-2
+aws login --profile "$AWS_PROFILE"
+aws sts get-caller-identity
+./kindle-aws deploy --owner you@example.com
+```
+
+Replace `us-east-2` with your project's Region. For an IAM Identity Center profile, use
+`aws sso login --profile "$AWS_PROFILE"` instead of `aws login`.
+The helper bootstraps the region if needed, runs the pinned CDK CLI via npx, and prints
+the CloudFront URL. Review the IAM changes at the CDK prompt. Bootstrap creates shared
+deployment resources including an execution role with the default CDK administrator policy.
+The Lambda ZIP uses Linux x86-64 dependencies built from the lockfile. Docker is optional.
+
+Open the URL and use the temporary password from Cognito. If you deployed without an owner,
+run the following once. This sends an invitation email.
+
+```sh
+./kindle-aws invite you@example.com
+```
+
+The console's CloudFormation **RssToKindle → Outputs** tab lists the site URL, API,
+user pool, table names and current mode. The deployment defaults to **preview**. It can
+fetch public articles, convert uploaded PDFs and download EPUBs without a mail account.
+The six-hour feed schedule is disabled. Manual feed checks work in every mode.
+
+## Test before enabling mail
+
+```sh
+./kindle-aws smoke
+```
+
+The smoke test requires preview mode. It checks CloudFront configuration and rejection of
+anonymous API requests. It uses IAM to invoke the API Lambda directly with a synthetic owner
+event, uploads a generated PDF through a signed form, waits for the queue worker and checks the
+downloaded EPUB ZIP. It leaves a sample in the library. Test interactive Cognito sign-in separately.
+Never put presigned URLs, private feed URLs or tokens in logs or support tickets.
+
+For local verification without AWS credentials:
+
+```sh
+uv run --frozen --group aws python -m unittest discover -s tests -q
+uv run --frozen --group aws python -m unittest discover -s infra/tests -q
+node --check infra/site/library.js
+npx --yes aws-cdk@2.1151.0 synth --quiet
+```
+
+## Enable delivery
+
+1. Set `KINDLE_EMAIL` and `SENDER_EMAIL` in a local, ignored `.env`. Approve the sender
+   in Amazon's personal document settings. Optional Substack cookies use the CLI's existing JSON
+   format. Refresh them locally, then repeat the configuration command.
+2. For SMTP, include `SENDER_PASSWORD`, typically an app password. The default is Gmail
+   with STARTTLS on port 587. For SES, verify the sender in this region and obtain production
+   access if the recipient is unverified. SES uses the worker's role.
+3. Choose one pair of commands below. The first replaces the encrypted Parameter Store
+   SecureString at `/rss-to-kindle/config` in this account and region. The second redeploys.
+   Only the worker has access to the parameter. Keep the JSON under 4 KiB.
+
+```sh
+# SMTP
+./kindle-aws configure --smtp
+./kindle-aws deploy --delivery smtp
+
+# Or SES
+./kindle-aws configure
+./kindle-aws deploy --delivery ses
+```
+
+Submit one article and verify that it reaches your Kindle. **Sent** means the mail server
+accepted it. An **uncertain** result requires checking your device before another send.
+The worker will never automatically resend after a possible acceptance. A saved EPUB can
+be downloaded or explicitly sent again without fetching its source.
+
+## Migrate and schedule feeds
+
+Disable the GitHub Actions **Fetch & Send Articles** workflow and stop any existing poller
+before enabling live checks. Wait for active jobs to finish. Export the latest
+`~/.rss-to-kindle/sent.json` from the correct runner or cache and take a consistent backup
+of the web SQLite database. The CLI on your laptop may have a different history.
+Each migration flag is optional and reruns skip existing records.
+
+```sh
+./kindle-aws migrate \
+  --sent /path/to/sent.json --sqlite /path/to/jobs.sqlite3 --feeds-from .env
+./kindle-aws deploy --delivery smtp --schedule
+```
+
+Alternatively, manage feeds in the web app. **Check now** and scheduled checks include
+the past three days and undated entries. A first live poll without imported history may
+send many books. Preview jobs never suppress live RSS delivery. Imported jobs never run.
+The job table also holds the per-URL RSS deduplication records. Failed jobs can be
+resubmitted manually. Changing modes with queued jobs marks mismatched jobs failed.
+
+**Specify the desired delivery and schedule on every deployment.** Omitting both returns
+to preview with scheduled polling off. An optional GitHub Actions workflow supports manual
+deployments from main after local bootstrap. Configure the protected `aws` environment
+with `AWS_REGION` and `AWS_DEPLOY_ROLE_ARN` variables and an OIDC role restricted to this
+repository and environment. Configure mail first. CI does not read mail secrets.
+
+## Operations and teardown
+
+- Jobs enter DynamoDB before SQS. A five-minute recovery task republishes pending jobs.
+  One worker invocation handles one book, with up to two concurrent invocations. The
+  Lambda has 3,008 MiB RAM, 2 GiB temporary space and a ten-minute timeout. SQS visibility
+  is one hour. Transient failures have up to three receives before dead-lettering.
+- Check the CloudWatch alarms for errors and dead letters. They have no notification
+  subscriptions by default. Logs are retained for two weeks. Inspect the job state and
+  confirm delivery before manually retrying anything from the dead-letter queue.
+- S3 objects are private. Signed links last five minutes. Uploaded PDFs are limited to
+  50 MiB and expire after one day. EPUBs expire after 30 days. S3 expiration is asynchronous.
+  Job history, including URLs, persists in DynamoDB with point-in-time recovery.
+- This creates billable resources. Check AWS Billing for actual usage. To remove the
+  running app, use `npx --yes aws-cdk@2.1151.0 destroy RssToKindle`. This deletes the
+  Cognito pool and static site. The two DynamoDB tables, private book bucket, optional
+  SSM parameter and shared CDK bootstrap resources remain. Review them separately before
+  deleting any data. A new deployment creates fresh tables and a new bucket.
+
+## Optional deployment role, alerts and Lambda pause
+
+The separate `RssToKindleOperations` stack provisions an operator role, two monthly
+budgets and an hourly Lambda check. Deploy it after the application with an administrator
+in the same account and region. Repeat when the app's physical function names or queue
+mapping change. This setup expects no existing GitHub OIDC provider and an authenticated GitHub CLI.
+Only select a repository whose main branch you trust with deployment access. Use the project's own region and profile. Cognito pools, roles and CDK bootstrap
+resources do not transfer between accounts. Pass the email that should receive alerts.
+
+The deployment role trusts the principal you are signed in as: in an AWS project, the
+project's managed access role; in a standalone account, your IAM user. Pass
+`--operator <IAM user name>` to trust a different IAM user. Root sessions are refused. The
+default CDK bootstrap execution role has administrator access through CloudFormation, so
+only trust a principal already authorized to administer this account.
+
+```sh
+./kindle-aws operations --email you@example.com --github-repo YOUR_OWNER/YOUR_REPO
+```
+
+The $3 budget tracks unblended cost across the entire AWS project, including other services.
+AWS sends email when reported actual cost exceeds 50%, 75% and 100%. Billing data can lag.
+At $3 or more of reported project spend, the hourly check disables SQS consumption
+and sets reserved concurrency to zero for the API, poller, recovery and worker Lambdas.
+In-flight work may finish. The static site, queues, storage and monitoring still incur
+costs. Messages can expire while paused. After the budget resets, an operator can run
+`./kindle-aws resume` to restore unreserved concurrency and re-enable the mapping.
+There is no automatic restart.
+
+The separate $20 account-wide budget sends alerts at 75% and 100%. It does not stop
+resources. Neither budget guarantees a hard cap. [AWS project spend limits](https://docs.aws.amazon.com/accounts/latest/reference/create-spend-limit.html)
+require a qualifying paid project and a minimum of at least $20. On a paid project, set one
+in AWS Settings, under Billing, as the hard stop; the budgets above remain early warnings.
+
+For subsequent local deployments, set up a named role profile once. Source sessions
+are temporary. Avoid using root or copying keys into the project.
+
+```sh
+role=$(aws cloudformation describe-stacks --stack-name RssToKindleOperations \
+  --query "Stacks[0].Outputs[?OutputKey=='DeployRoleArn'].OutputValue" --output text)
+aws configure set role_arn "$role" --profile kindle-deploy
+aws configure set source_profile kindle --profile kindle-deploy
+aws configure set region us-east-2 --profile kindle-deploy
+```
+
+For each session, sign in as the trusted operator.
+
+```sh
+aws login --profile kindle
+aws sts get-caller-identity --profile kindle-deploy
+AWS_PROFILE=kindle-deploy ./kindle-aws deploy
+```
+
+The deployment role can assume the regional CDK deployment, asset publishing and lookup
+roles, describe the app and bootstrap stacks, and read the encrypted delivery configuration
+for preflight checks. Use the operator profile for the separate Cognito invitation, smoke test,
+configuration, resume and migration commands. The same role trusts the GitHub Actions
+`Deploy AWS library` workflow in the selected repository, on main in the `aws` environment.
+Restrict that environment to main and set its two variables for the target account.
+The workflow must be published before GitHub can run it. Destroying the application stack
+leaves the operations stack in place. To remove it, run
+`npx --yes aws-cdk@2.1151.0 --app 'uv run --frozen --group aws python -m infra.operations' destroy RssToKindleOperations`.
+Check for other consumers of the GitHub OIDC provider before deletion.

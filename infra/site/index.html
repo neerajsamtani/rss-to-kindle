@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#235b4d">
+  <title>RSS to Kindle</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="library.css">
+  <script type="module" src="library.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-mark" aria-hidden="true">rk</div>
+    <h1>RSS to Kindle</h1>
+    <button class="quiet" id="account" disabled>Sign in</button>
+  </header>
+  <main>
+    <section class="intro">
+      <p class="eyebrow" id="mode">Personal library</p>
+      <h2>Save a little reading for later.</h2>
+      <p id="description">Sign in to collect articles, convert PDFs and manage your feeds.</p>
+    </section>
+    <p role="status" id="notice" hidden></p>
+    <div id="workspace" hidden>
+      <section class="submit-card">
+        <form id="submit">
+          <label for="link">Article or PDF link</label>
+          <div class="input-row">
+            <input type="url" required id="link" placeholder="https://example.com/article" maxlength="4096">
+            <button id="send">Create EPUB</button>
+          </div>
+        </form>
+        <label for="file" class="upload">Or choose a PDF up to 50 MiB</label>
+        <input type="file" accept="application/pdf,.pdf" id="file">
+        <button class="quiet" id="upload" disabled>Upload PDF</button>
+      </section>
+      <nav aria-label="Library sections">
+        <button id="activity" aria-pressed="true">Activity</button>
+        <button id="library" aria-pressed="false">Books</button>
+        <button id="feeds" aria-pressed="false">Feeds</button>
+        <button id="settings" aria-pressed="false">Settings</button>
+      </nav>
+      <section class="submit-card" id="preferences" hidden>
+        <h2>Delivery settings</h2>
+        <p id="destination"></p>
+        <p id="polling"></p>
+        <p id="cookies"></p>
+        <p class="form-hint">Change mail settings and renew Substack access from the deployment CLI with <code>./kindle-aws configure</code>. Include <code>--smtp</code> for SMTP delivery.</p>
+      </section>
+      <form id="subscribe" hidden>
+        <label for="feed">RSS or Atom feed URL</label>
+        <div class="input-row">
+          <input type="url" required id="feed" placeholder="https://example.com/feed" maxlength="4096">
+          <button>Add feed</button>
+        </div>
+        <p class="form-hint" id="schedule"></p>
+      </form>
+      <ul class="job-list" id="rows"></ul>
+      <button id="more" class="quiet" hidden>Load older requests ↓</button>
+    </div>
+  </main>
+</body>
+</html>

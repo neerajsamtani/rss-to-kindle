@@ -3,6 +3,12 @@
 Monitors RSS feeds, fetches article content, and emails it to a Kindle device as EPUB
 attachments. Substack session cookies can be used for paid publications you can access.
 
+## Serverless AWS deployment
+
+[Deploy with AWS CDK](deploy/aws.md) for an invite-only web library, PDF uploads, scheduled
+RSS checks and EPUB downloads. The default deployment keeps email and RSS polling off.
+It runs independently of the local CLI, Docker service and GitHub Actions fetch schedule.
+
 ## Install and configure
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).

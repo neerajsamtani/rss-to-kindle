@@ -30,6 +30,12 @@ rss-to-kindle = "rss_to_kindle.cli:main"
 packages = ["rss_to_kindle"]
 
 [dependency-groups]
+aws = [
+    "aws-cdk-lib>=2.279.0",
+    "boto3[crt]>=1.45.5",
+    "constructs>=10.8.1",
+    "moto[dynamodb,s3,sqs,ssm]>=5.2.7",
+]
 dev = [
     "pre-commit>=4.5.1",
     "ruff>=0.6.0",
@@ -38,7 +44,7 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-extend-exclude = [".local-infra"]
+extend-exclude = [".local-infra", ".aws-build", "cdk.out"]
 
 [tool.ruff.lint]
 select = [
