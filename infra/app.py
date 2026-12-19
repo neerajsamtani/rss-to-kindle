@@ -286,6 +286,7 @@ class KindleStack(cdk.Stack):
             cors_preflight=gateway.CorsPreflightOptions(
                 allow_origins=[origin],
                 allow_headers=["Authorization", "Content-Type"],
+                max_age=D.hours(1),
                 allow_methods=[
                     gateway.CorsHttpMethod.GET,
                     gateway.CorsHttpMethod.POST,

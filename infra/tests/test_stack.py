@@ -20,6 +20,9 @@ class StackTests(unittest.TestCase):
             "AWS::Scheduler::Schedule", {"ScheduleExpression": "rate(6 hours)", "State": "ENABLED"}
         )
         template.has_resource_properties("AWS::Lambda::EventSourceMapping", {"BatchSize": 1})
+        template.has_resource_properties(
+            "AWS::ApiGatewayV2::Api", {"CorsConfiguration": {"MaxAge": 3600}}
+        )
         template.resource_count_is("AWS::ApiGatewayV2::Route", 4)
         template.all_resources_properties(
             "AWS::ApiGatewayV2::Route",

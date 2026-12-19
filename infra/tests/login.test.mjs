@@ -33,8 +33,8 @@ async function load(provider, search = "", respond) {
     clearTimeout, setTimeout() {},
     fetch: async (url, options) => {
       calls.push(url);
-      if (options) return {ok:true, status:200, json:async () => respond(options)};
-      return {json: async () => ({login: "https://login.example", client: "client", provider})};
+      if (options) return {ok:true, status:200, json:async () => structuredClone(await respond(options, url))};
+      return {json: async () => ({api: "", login: "https://login.example", client: "client", provider})};
     }
   });
   vm.runInContext(script, context);
@@ -91,6 +91,7 @@ test("settings preserve blank credentials and keep invites admin-only", async ()
   assert.equal("sender_password" in saved, false);
   assert.equal("substack_session_cookie" in saved, false);
   info.invitations = [];
+  await vm.runInContext("refresh()", context);
   await vm.runInContext('switchTo("settings")', context);
   assert.equal(get("members").hidden, false);
 });
@@ -128,4 +129,76 @@ test("Library filters combine downloads, pending work and errors", async () => {
     select.change();
     assert.equal(app.getElementById("rows").rows.length, count);
   }
+});
+
+const tabs = {
+  "/jobs": {jobs: [{id:"book", status:"ready"}], mode:"preview"},
+  "/feeds": {feeds: [{id:"feed", url:"https://news.example/feed", enabled:true}]},
+  "/settings": {expiries:{}, connected:[], delivery:"preview", sender_email:"me@example.org"}
+};
+
+test("login warms other tabs and repeated navigation needs no requests", async () => {
+  const app = await load("Google", "", (_, path) => tabs[path]);
+  app.sessionStorage.token = "example";
+  await vm.runInContext("authenticate()", app.context);
+  await new Promise(resolve => setImmediate(resolve));
+  for (const tab of ["feeds", "settings", "library", "feeds"]) {
+    await vm.runInContext(`switchTo("${tab}")`, app.context);
+  }
+  assert.deepEqual(app.calls, ["config.json", "/jobs", "/feeds", "/settings"]);
+  assert.equal(vm.runInContext("items[0].id", app.context), "feed");
+});
+
+test("a pending prefetch is shared and cannot replace another tab", async () => {
+  const slow = Promise.withResolvers();
+  const app = await load("Google", "", (_, path) => path === "/feeds" ? slow.promise : tabs[path]);
+  app.sessionStorage.token = "example";
+  await vm.runInContext("authenticate()", app.context);
+  const waiting = vm.runInContext('switchTo("feeds")', app.context);
+  await vm.runInContext('switchTo("library")', app.context);
+  slow.resolve(tabs["/feeds"]);
+  await waiting;
+  assert.equal(vm.runInContext("items[0].id", app.context), "book");
+  assert.equal(app.calls.filter(path => path === "/feeds").length, 1);
+});
+
+test("stale settings render immediately and a refresh preserves unsaved edits", async () => {
+  const slow = Promise.withResolvers();
+  const app = await load("Google", "", () => slow.promise);
+  app.context.info = tabs["/settings"];
+  await vm.runInContext('remember("settings", info); cache.get("settings").updated = 0; switchTo("settings")', app.context);
+  const sender = app.getElementById("sender");
+  assert.equal(sender.value, "me@example.org");
+  sender.value = "draft@example.org";
+  app.getElementById("profile").input();
+  slow.resolve({...tabs["/settings"], sender_email:"new@example.org"});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sender.value, "draft@example.org");
+});
+
+test("a late feed refresh cannot undo a successful addition", async () => {
+  const slow = Promise.withResolvers();
+  const app = await load("Google", "", options => options.method === "POST" ?
+    {id:"new", enabled:true} : slow.promise);
+  app.context.page = tabs["/feeds"];
+  await vm.runInContext('remember("feeds", page); cache.get("feeds").updated = 0; switchTo("feeds")', app.context);
+  await app.getElementById("subscribe").submit({preventDefault() {}});
+  slow.resolve(tabs["/feeds"]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(vm.runInContext('items.map(i => i.id).join(",")', app.context), "new,feed");
+});
+
+test("a new job stays visible through index lag and is replaced once indexed", async () => {
+  const job = {id:"new", status:"queued"};
+  let page = tabs["/jobs"];
+  const app = await load("Google", "", options => options.method === "POST" ? job : page);
+  await vm.runInContext('switchTo("library");', app.context);
+  await vm.runInContext('submit({url:"https://news.example/story"})', app.context);
+  assert.deepEqual(app.calls, ["config.json", "/jobs", "/jobs"]);
+  await vm.runInContext("refresh()", app.context);
+  assert.equal(vm.runInContext("items[0].status", app.context), "queued");
+  page = {...page, jobs: [{...job, status:"ready"}, ...page.jobs]};
+  await vm.runInContext("refresh()", app.context);
+  assert.equal(vm.runInContext("items.length", app.context), 2);
+  assert.equal(vm.runInContext("items[0].status", app.context), "ready");
 });

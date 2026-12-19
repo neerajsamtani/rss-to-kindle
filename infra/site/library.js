@@ -27,6 +27,9 @@ function encode(bytes) {
 
 async function signIn() {
   if (storage.token) {
+    cache.clear();
+    pending.clear();
+    clearTimeout(timer);
     storage.clear();
     location.assign(config.login + "/logout?" + new URLSearchParams({
       client_id: config.client, logout_uri: redirect
@@ -74,7 +77,9 @@ async function authenticate() {
   }
   if (storage.token) {
     $("account").hidden = false;
-    await refresh();
+    await switchTo("library");
+    // Warm the other tabs without delaying Library. Failed reads retry on demand.
+    for (const tab of ["feeds", "settings"]) readTab(tab).catch(() => {});
     $("welcome").hidden = true;
     $("intro").hidden = false;
     $("workspace").hidden = false;
@@ -92,12 +97,17 @@ async function api(path, method = "GET", body) {
     body: JSON.stringify(body)
   });
   if (response.status === 401 || response.status === 403) {
+    ++generation;
+    clearTimeout(timer);
+    cache.clear();
+    pending.clear();
     storage.removeItem("token");
     $("workspace").hidden = true;
     $("expiry-warning").hidden = true;
     $("account").hidden = true;
     $("intro").hidden = true;
     $("welcome").hidden = false;
+    notice("Session expired. Please sign in again.");
     throw Error("Session expired. Please sign in again.");
   }
   const result = await response.json();
@@ -130,16 +140,22 @@ function card(item) {
     if (item.enabled) add("Check now", async () => {
       await api(path, "POST");
       notice("Feed check queued. New articles will appear in Library.");
-      setTimeout(() => refresh().catch(e => notice(e.message)), 4000);
+      setTimeout(() => {
+        for (const tab of ["feeds", "library"]) {
+          if (cache.has(tab)) cache.get(tab).updated = 0;
+        }
+        if (section !== "settings") refresh().catch(e => notice(e.message));
+      }, 4000);
     });
     add(item.enabled ? "Pause" : "Resume", async () => {
       await api(path, "PATCH", {enabled: !item.enabled});
-      await refresh();
+      changeFeeds(feeds => feeds.map(feed => feed.id === item.id ?
+        {...feed, enabled: !item.enabled} : feed));
     });
     add("Remove", async () => {
       if (confirm("Remove this feed? Existing books will stay in your library.")) {
         await api(path, "DELETE");
-        await refresh();
+        changeFeeds(feeds => feeds.filter(feed => feed.id !== item.id));
       }
     });
   } else {
@@ -164,7 +180,14 @@ function card(item) {
   return row;
 }
 
-let profile;
+let profile, editing = false;
+$("profile").addEventListener("input", () => { editing = true; });
+
+function updateReaders(emails) {
+  profile.invitations = emails;
+  remember("settings", profile);
+  showReaders(emails);
+}
 
 function showReaders(emails) {
   $("members").hidden = !emails;
@@ -175,7 +198,7 @@ function showReaders(emails) {
     action(remove, async () => {
       if (!confirm("Remove access for " + email + "?")) return;
       const result = await api("/invitations", "POST", {email, remove:true});
-      showReaders(result.invitations);
+      updateReaders(result.invitations);
       $("invite-result").textContent = "Access removed.";
     });
     row.append(remove);
@@ -261,6 +284,13 @@ action($("profile"), async () => {
       }
     }
     const info = await api("/settings", "PATCH", data);
+    editing = false;
+    remember("settings", info);
+    const library = cache.get("library");
+    if (library) {
+      pending.delete("library");
+      Object.assign(library.page, {mode: info.delivery, scheduled: info.scheduled, warnings: info.warnings});
+    }
     showSettings(info);
     updateMode(info.delivery, info.scheduled);
     $("saved").textContent = "Settings saved.";
@@ -271,7 +301,7 @@ action($("invite-form"), async () => {
   const email = $("invite-email").value.trim();
   try {
     const result = await api("/invitations", "POST", {email});
-    showReaders(result.invitations);
+    updateReaders(result.invitations);
     $("invite-form").reset();
     $("invite-result").textContent = "Access granted. Share the app link with " + email + ".";
   } catch (error) { $("invite-result").textContent = error.message; }
@@ -292,34 +322,91 @@ function updateMode(currentMode, scheduled) {
     "Active feeds are checked every six hours." : "Use Check now or turn on automatic checks in Settings.";
 }
 
-async function refresh(older = false) {
-  clearTimeout(timer);
-  const current = ++generation;
-  const settings = section === "settings";
-  $("filter-label").hidden = section !== "library";
-  $("rows").hidden = settings;
-  $("composer").hidden = settings;
-  $("preferences").hidden = true;
-  $("profile").reset();
-  $("more").hidden = true;
-  if (settings) {
-    const info = await api("/settings");
-    if (current !== generation) return;
-    showSettings(info);
+// Keep only API responses in this document. Never persist forms or credentials.
+const cache = new Map(), pending = new Map();
+const paths = {library: "/jobs", feeds: "/feeds", settings: "/settings"};
+const processing = item => ["queued","fetching","extracting","building","sending","retrying"].includes(item.status);
+
+function remember(tab, page) {
+  // Supersede any GET that started before a successful write.
+  pending.delete(tab);
+  cache.set(tab, {page, updated: Date.now()});
+}
+
+function readTab(tab) {
+  if (pending.has(tab)) return pending.get(tab);
+  const request = api(paths[tab]).then(page => {
+    if (pending.get(tab) !== request) return cache.get(tab)?.page;
+    const previous = cache.get(tab)?.page;
+    if (tab === "library" && previous) {
+      // Keep newly submitted jobs visible while the history index catches up.
+      const ids = new Set(page.jobs.map(job => job.id));
+      const missing = previous.jobs.filter(job => !ids.has(job.id));
+      const overlaps = previous.jobs.some(job => ids.has(job.id));
+      page.jobs.unshift(...missing.filter(job => job.local));
+      if (previous.expanded && overlaps) {
+        page.jobs.push(...missing.filter(job => !job.local));
+        page.cursor = previous.cursor;
+        page.expanded = true;
+      }
+    }
+    remember(tab, page);
+    return cache.get(tab)?.page;
+  }).finally(() => {
+    if (pending.get(tab) === request) pending.delete(tab);
+  });
+  pending.set(tab, request);
+  return request;
+}
+
+function changeFeeds(change) {
+  if (!cache.has("feeds")) {
+    pending.delete("feeds");
+    if (section === "feeds") refresh().catch(e => notice(e.message));
+    return;
+  }
+  const page = {feeds: change(cache.get("feeds").page.feeds)};
+  remember("feeds", page);
+  if (section === "feeds") display(page);
+}
+
+function display(page) {
+  if (section === "settings") {
+    if (!editing) showSettings(page);
     $("preferences").hidden = false;
     return;
   }
-  const feeds = section === "feeds";
-  const page = await api(feeds ? "/feeds" : "/jobs" + (older ? "?cursor=" + cursor : ""));
-  if (current !== generation) return;
-  if (!feeds) { updateMode(page.mode, page.scheduled); showWarnings(page.warnings); }
-  items = older ? items.concat(page.jobs) : page.feeds || page.jobs;
+  clearTimeout(timer);
+  items = page.feeds || page.jobs;
   cursor = page.cursor;
+  if (section === "library") {
+    updateMode(page.mode, page.scheduled);
+    showWarnings(page.warnings);
+    if (items.slice(0, 30).some(processing))
+      timer = setTimeout(() => refresh().catch(e => notice(e.message)), 3000);
+  }
   renderItems();
   $("more").hidden = !cursor;
-  if (!feeds && !older && items.some(item =>
-      ["queued","fetching","extracting","building","sending"].includes(item.status)))
-    timer = setTimeout(() => refresh().catch(e => notice(e.message)), 3000);
+}
+
+async function refresh(older = false) {
+  clearTimeout(timer);
+  const current = ++generation;
+  const tab = section;
+  try {
+    let page;
+    if (older) {
+      const next = await api("/jobs?cursor=" + cursor);
+      if (current !== generation) return;
+      page = {...next, jobs: items.concat(next.jobs), expanded: true};
+      remember(tab, page);
+    } else {
+      page = await readTab(tab);
+    }
+    if (current === generation && page) display(page);
+  } catch (error) {
+    if (current === generation || !storage.token) throw error;
+  }
 }
 
 function renderItems() {
@@ -328,7 +415,7 @@ function renderItems() {
     if (feeds) return true;
     switch ($("filter").value) {
       case "available": return item.downloadable;
-      case "processing": return ["queued","fetching","extracting","building","sending","retrying"].includes(item.status);
+      case "processing": return processing(item);
       case "problems": return ["failed","uncertain","interrupted"].includes(item.status);
       default: return true;
     }
@@ -341,12 +428,28 @@ function renderItems() {
 $("filter").addEventListener("change", renderItems);
 
 async function switchTo(next) {
-  if (section !== next) $("rows").replaceChildren();
+  ++generation;
+  clearTimeout(timer);
+  const cached = cache.get(next);
+  if (!cached) {
+    items = [];
+    $("rows").replaceChildren();
+  }
   section = next;
   document.querySelectorAll("nav button").forEach(button =>
     button.setAttribute("aria-pressed", button.id === next));
   $("subscribe").hidden = next !== "feeds";
-  await refresh();
+  $("filter-label").hidden = next !== "library";
+  $("rows").hidden = $("composer").hidden = next === "settings";
+  $("preferences").hidden = next !== "settings" || !cached;
+  $("more").hidden = true;
+  if (cached) {
+    display(cached.page);
+    if (Date.now() - cached.updated < 30000) return;
+    refresh().catch(e => notice(e.message));
+  } else {
+    await refresh();
+  }
 }
 
 async function submit(fields) {
@@ -360,19 +463,18 @@ async function submit(fields) {
   $("link").value = "";
   notice("Request accepted. Check Library for progress.");
   $("filter").value = "all";
+  const page = cache.get("library")?.page;
+  if (page) remember("library", {...page, jobs: [{...job, local: true}, ...page.jobs.filter(item => item.id !== job.id)]});
   await switchTo("library");
-  // DynamoDB secondary indexes can lag the successful write.
-  if (!items.some(item => item.id === job.id))
-    timer = setTimeout(() => refresh().catch(e => notice(e.message)), 2000);
 }
 
 action($("account"), signIn);
 action($("enter"), signIn);
 action($("submit"), () => submit({url: $("link").value.trim()}), "submit");
 action($("subscribe"), async () => {
-  await api("/feeds", "POST", {url: $("feed").value.trim()});
+  const feed = await api("/feeds", "POST", {url: $("feed").value.trim()});
   $("feed").value = "";
-  await refresh();
+  changeFeeds(feeds => [feed, ...feeds.filter(item => item.id !== feed.id)]);
 }, "submit");
 $("file").onchange = () => { $("upload").disabled = !$("file").files.length; };
 action($("upload"), async () => {
