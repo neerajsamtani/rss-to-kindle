@@ -280,6 +280,7 @@ async function refresh(older = false) {
 }
 
 async function switchTo(next) {
+  if (section !== next) $("rows").replaceChildren();
   section = next;
   document.querySelectorAll("nav button").forEach(button =>
     button.setAttribute("aria-pressed", button.id === next));

@@ -525,3 +525,23 @@ class CloudTests(unittest.TestCase):
             poller.poll({}, None)
             self.assertEqual(len(self.request("GET", status=200, user="bob")["jobs"]), 1)
             self.assertEqual(len(self.request("GET", status=200, user="alice")["jobs"]), 1)
+
+    def test_feed_index_backfill_fallback_stays_private(self):
+        from botocore.exceptions import ClientError
+
+        for name in ("alice", "bob"):
+            self.request("POST", "/feeds", {"url": URL}, 201, user=name)
+        table = store.feeds()
+        error = {
+            "Code": "ValidationException",
+            "Message": "Cannot read from backfilling global secondary index: byOwner",
+        }
+        with (
+            patch.object(store, "feeds", return_value=table),
+            patch.object(table, "query", side_effect=ClientError({"Error": error}, "Query")),
+        ):
+            rows = self.request("GET", "/feeds", status=200, user="alice")["feeds"]
+            self.assertEqual([row["owner"] for row in rows], ["alice"])
+            error["Code"] = "AccessDeniedException"
+            with self.assertRaises(ClientError):
+                store.all_feeds("alice")

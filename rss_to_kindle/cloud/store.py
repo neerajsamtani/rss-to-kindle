@@ -6,7 +6,7 @@ import time
 from datetime import UTC, datetime
 
 import boto3
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import BotoCoreError, ClientError
 
 ACTIVE = ("fetching", "extracting", "building", "sending")
@@ -186,16 +186,30 @@ def update(job: dict, status: str, **fields) -> None:
 
 def all_feeds(user=None) -> list[dict]:
     table = feeds()
+
+    def collect(read, **options):
+        items = []
+        while True:
+            page = read(**options)
+            items.extend(
+                f for f in page["Items"] if f.get("owner") and (user is None or f["owner"] == user)
+            )
+            if "LastEvaluatedKey" not in page:
+                return items
+            options["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
     if user is None:
-        read = table.scan
-        options = {"ConsistentRead": True}
-    else:
-        read = table.query
-        options = {"IndexName": "byOwner", "KeyConditionExpression": Key("owner").eq(user)}
-    items = []
-    while True:
-        page = read(**options)
-        items.extend(f for f in page["Items"] if f.get("owner"))
-        if "LastEvaluatedKey" not in page:
-            return items
-        options["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        return collect(table.scan, ConsistentRead=True)
+    try:
+        return collect(
+            table.query, IndexName="byOwner", KeyConditionExpression=Key("owner").eq(user)
+        )
+    except ClientError as exc:
+        # CloudFormation can finish before a newly added index accepts queries.
+        error = exc.response["Error"]
+        if (
+            error["Code"] != "ValidationException"
+            or "backfilling global secondary index" not in error["Message"]
+        ):
+            raise
+        return collect(table.scan, ConsistentRead=True, FilterExpression=Attr("owner").eq(user))
