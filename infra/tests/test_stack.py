@@ -52,6 +52,44 @@ class StackTests(unittest.TestCase):
         )
         self.assertNotIn("ses:Send", str(template.to_json()))
 
+    def test_alarm_email_is_optional_and_scoped_to_stack_alarms(self):
+        doc = self.synth().to_json()
+        resources = doc["Resources"]
+        topic = doc["Outputs"]["AlarmTopicArn"]["Value"]
+        self.assertTrue(doc["Parameters"]["AlarmEmail"]["NoEcho"])
+        self.assertEqual(doc["Parameters"]["AlarmEmail"]["Default"], "")
+        subscription = resources["AlarmEmailSubscription"]
+        self.assertEqual(subscription["Condition"], "NotifyOperator")
+        self.assertEqual(
+            subscription["Properties"],
+            {"TopicArn": topic, "Protocol": "email", "Endpoint": {"Ref": "AlarmEmail"}},
+        )
+        alarms = {
+            key: item["Properties"]
+            for key, item in resources.items()
+            if item["Type"] == "AWS::CloudWatch::Alarm"
+        }
+        self.assertEqual(len(alarms), 5)
+        for alarm in alarms.values():
+            self.assertEqual(alarm["AlarmActions"], [topic])
+            self.assertNotIn("OKActions", alarm)
+        (policy,) = [
+            r["Properties"]["PolicyDocument"]
+            for r in resources.values()
+            if r["Type"] == "AWS::SNS::TopicPolicy"
+        ]
+        (statement,) = policy["Statement"]
+        self.assertEqual(statement["Action"], "sns:Publish")
+        self.assertEqual(statement["Principal"], {"Service": "cloudwatch.amazonaws.com"})
+        self.assertEqual(statement["Resource"], topic)
+        self.assertEqual(
+            statement["Condition"]["StringEquals"]["aws:SourceAccount"], {"Ref": "AWS::AccountId"}
+        )
+        self.assertCountEqual(
+            statement["Condition"]["ArnEquals"]["aws:SourceArn"],
+            [{"Fn::GetAtt": [key, "Arn"]} for key in alarms],
+        )
+
     def test_google_provider_is_conditional_and_owner_checked(self):
         template = self.synth()
         doc = template.to_json()
