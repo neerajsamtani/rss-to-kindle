@@ -276,7 +276,7 @@ class KindleStack(cdk.Stack):
         scheduler.Schedule(
             self,
             "RecoverJobs",
-            schedule=scheduler.ScheduleExpression.rate(D.minutes(5)),
+            schedule=scheduler.ScheduleExpression.rate(D.hours(6)),
             target=targets.LambdaInvoke(recovery),
         )
 

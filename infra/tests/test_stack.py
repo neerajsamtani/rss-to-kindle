@@ -16,7 +16,8 @@ class StackTests(unittest.TestCase):
 
     def test_safe_defaults(self):
         template = self.synth()
-        template.has_resource_properties(
+        template.resource_count_is("AWS::Scheduler::Schedule", 2)
+        template.all_resources_properties(
             "AWS::Scheduler::Schedule", {"ScheduleExpression": "rate(6 hours)", "State": "ENABLED"}
         )
         template.has_resource_properties("AWS::Lambda::EventSourceMapping", {"BatchSize": 1})

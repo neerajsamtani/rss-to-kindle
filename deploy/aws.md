@@ -115,7 +115,9 @@ before retrying. Saving settings may require resubmitting queued work.
 
 ## Operations and teardown
 
-- Jobs enter DynamoDB before SQS. A five-minute recovery task republishes pending jobs.
+- Jobs enter DynamoDB before SQS. A recovery task runs every six hours. If queueing fails,
+  a saved job can wait up to six hours for the next recovery pass. Normal dispatch is
+  immediate and SQS retries run independently of this schedule.
   One worker invocation handles one book, with up to two concurrent invocations. The
   Lambda has 3,008 MiB RAM, 2 GiB temporary space and a ten-minute timeout. SQS visibility
   is one hour. Transient failures have up to three receives before dead-lettering.
