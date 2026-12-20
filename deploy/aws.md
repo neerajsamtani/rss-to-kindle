@@ -113,6 +113,27 @@ npx --yes aws-cdk@2.1151.0 synth --quiet
 **Sent** means Gmail accepted the message. For an uncertain send, check the device
 before retrying. Saving settings may require resubmitting queued work.
 
+## Alarm emails
+
+The CDK stack connects all five CloudWatch alarms to one SNS topic. To subscribe
+an operator, deploy with the optional `AlarmEmail` parameter using your deployment
+profile in the project region. Leave it unset on a new stack to skip email.
+
+```sh
+npx --yes aws-cdk@2.1151.0 deploy RssToKindle --previous-parameters \
+  --parameters AlarmEmail=operator@example.com
+```
+
+Click **Confirm subscription** in the AWS email. After confirmation, SNS emails the
+operator when an alarm enters ALARM. There are no repeat or recovery emails.
+This covers Lambda errors in the API, worker, poller and recovery functions, plus
+visible messages in the dead-letter queue. Individual failed articles that the
+worker handles normally may only appear in Library.
+
+Routine deployments reuse the saved parameter. CloudFormation masks it, but SNS
+subscription administrators can see the address. Change it with the same command
+and confirm again, or pass `--parameters AlarmEmail=` to remove the subscription.
+
 ## Operations and teardown
 
 - Jobs enter DynamoDB before SQS. A recovery task runs every six hours. If queueing fails,
@@ -121,8 +142,8 @@ before retrying. Saving settings may require resubmitting queued work.
   One worker invocation handles one book, with up to two concurrent invocations. The
   Lambda has 3,008 MiB RAM, 2 GiB temporary space and a ten-minute timeout. SQS visibility
   is one hour. Transient failures have up to three receives before dead-lettering.
-- Check the CloudWatch alarms for errors and dead letters. They have no notification
-  subscriptions by default. Logs are retained for two weeks. Inspect the job state and
+- Check the CloudWatch alarms for errors and dead letters. See [Alarm emails](#alarm-emails)
+  for notifications. Logs are retained for two weeks. Inspect the job state and
   confirm delivery before manually retrying anything from the dead-letter queue.
 - S3 objects are private. Signed links last five minutes. Uploaded PDFs are limited to
   50 MiB and expire after one day. EPUBs expire after 30 days. S3 expiration is asynchronous.

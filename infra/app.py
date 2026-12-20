@@ -20,6 +20,7 @@ from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as deploy
 from aws_cdk import aws_scheduler as scheduler
 from aws_cdk import aws_scheduler_targets as targets
+from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 
 from .package import bundle
@@ -335,6 +336,31 @@ class KindleStack(cdk.Stack):
                 ),
             ],
         )
+        alarm_email = cdk.CfnParameter(
+            self,
+            "AlarmEmail",
+            type="String",
+            default="",
+            no_echo=True,
+            description="Optional operator email for CloudWatch alarm notifications.",
+        )
+        notify = cdk.CfnCondition(
+            self,
+            "NotifyOperator",
+            expression=cdk.Fn.condition_not(
+                cdk.Fn.condition_equals(alarm_email.value_as_string, "")
+            ),
+        )
+        alerts = sns.Topic(self, "AlarmTopic", display_name="RSS to Kindle alarms")
+        subscription = sns.CfnSubscription(
+            self,
+            "AlarmEmailSubscription",
+            protocol="email",
+            endpoint=alarm_email.value_as_string,
+            topic_arn=alerts.topic_arn,
+        )
+        subscription.cfn_options.condition = notify
+        alarm_arns = []
         for name, metric in [
             (
                 "DeadLetterAlarm",
@@ -345,7 +371,7 @@ class KindleStack(cdk.Stack):
             ("RecoveryAlarm", recovery.metric_errors()),
             ("ApiAlarm", api_fn.metric_errors()),
         ]:
-            cw.Alarm(
+            alarm = cw.Alarm(
                 self,
                 name,
                 metric=metric,
@@ -354,7 +380,21 @@ class KindleStack(cdk.Stack):
                 comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
                 treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
             )
+            alarm.node.default_child.alarm_actions = [alerts.topic_arn]
+            alarm_arns.append(alarm.alarm_arn)
+        alerts.add_to_resource_policy(
+            iam.PolicyStatement(
+                principals=[iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+                actions=["sns:Publish"],
+                resources=[alerts.topic_arn],
+                conditions={
+                    "StringEquals": {"aws:SourceAccount": self.account},
+                    "ArnEquals": {"aws:SourceArn": alarm_arns},
+                },
+            )
+        )
         for key, value in dict(
+            AlarmTopicArn=alerts.topic_arn,
             SiteUrl=origin,
             ApiUrl=api.api_endpoint,
             UserPool=pool.user_pool_id,
