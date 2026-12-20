@@ -27,7 +27,7 @@ async function load(provider, search = "", respond) {
   };
   const calls = [];
   const context = vm.createContext({
-    document: { getElementById, querySelectorAll: () => [], createElement: () => ({append() {}, addEventListener() {}}) },
+    document: { documentElement: { dataset: {} }, getElementById, querySelectorAll: () => [], createElement: () => ({append() {}, addEventListener() {}}) },
     location, sessionStorage, history: { replaceState() {} },
     URL, URLSearchParams, crypto: webcrypto, TextEncoder, btoa,
     clearTimeout, setTimeout() {},

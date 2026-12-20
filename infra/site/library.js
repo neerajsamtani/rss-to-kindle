@@ -77,12 +77,13 @@ async function authenticate() {
   }
   if (storage.token) {
     $("account").hidden = false;
-    await switchTo("library");
-    // Warm the other tabs without delaying Library. Failed reads retry on demand.
-    for (const tab of ["feeds", "settings"]) readTab(tab).catch(() => {});
     $("welcome").hidden = true;
     $("intro").hidden = false;
     $("workspace").hidden = false;
+    delete document.documentElement.dataset.auth;
+    await switchTo("library");
+    // Warm the other tabs without delaying Library. Failed reads retry on demand.
+    for (const tab of ["feeds", "settings"]) readTab(tab).catch(() => {});
     if (storage.prefill) {
       $("link").value = storage.prefill;
       storage.removeItem("prefill");
@@ -520,10 +521,18 @@ document.querySelectorAll("nav button").forEach(button => action(button, () => s
 action($("more"), () => refresh(true));
 fetch("config.json").then(response => response.json()).then(async settings => {
   config = settings;
-  if (config.provider !== "Google") { notice("Google sign-in setup is pending."); return; }
-  $("google").removeAttribute("hidden");
-  $("enter-label").textContent = "Continue with Google";
+  const google = config.provider === "Google";
+  $("google").hidden = !google;
+  $("enter-label").textContent = google ? "Continue with Google" : "Sign in";
+  if (!google) throw Error("Google sign-in setup is pending.");
   try { await authenticate(); }
-  catch (error) { storage.removeItem("token"); $("account").hidden = true; throw error; }
+  catch (error) {
+    storage.removeItem("token");
+    $("account").hidden = true;
+    $("workspace").hidden = $("intro").hidden = true;
+    $("welcome").hidden = false;
+    throw error;
+  }
   finally { $("enter").disabled = false; }
-}).catch(error => notice(error.message));
+}).catch(error => notice(error.message))
+  .finally(() => { delete document.documentElement.dataset.auth; });

@@ -8,6 +8,11 @@
   <title>RSS to Kindle</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="library.css">
+  <script>
+    // Hide the sign-in screen before first paint while a saved session or sign-in redirect loads.
+    if (sessionStorage.token || /[?&](code|error)=/.test(location.search))
+      document.documentElement.dataset.auth = "pending";
+  </script>
   <script type="module" src="library.js"></script>
 </head>
 <body>
@@ -23,13 +28,13 @@
         <h2 id="welcome-title">Save a little reading for later.</h2>
         <p>Collect articles, convert PDFs and catch up on your feeds in one quiet place.</p>
         <button id="enter" disabled>
-          <svg id="google" hidden width="20" height="20" viewBox="0 0 18 18" aria-hidden="true">
+          <svg id="google" width="20" height="20" viewBox="0 0 18 18" aria-hidden="true">
             <path fill="#4285F4" d="M17.64 9.205c0-.638-.057-1.252-.164-1.841H9v3.482h4.844a4.14 4.14 0 0 1-1.797 2.716v2.259h2.909c1.702-1.567 2.684-3.875 2.684-6.616Z"/>
             <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.91-2.258c-.805.54-1.835.859-3.046.859-2.344 0-4.328-1.583-5.036-3.711H.957v2.332A9 9 0 0 0 9 18Z"/>
             <path fill="#FBBC05" d="M3.964 10.71a5.41 5.41 0 0 1 0-3.42V4.958H.957a9 9 0 0 0 0 8.084Z"/>
             <path fill="#EA4335" d="M9 3.579c1.321 0 2.508.454 3.441 1.346l2.582-2.581C13.463.892 11.426 0 9 0a9 9 0 0 0-8.043 4.958L3.964 7.29C4.672 5.162 6.656 3.579 9 3.579Z"/>
           </svg>
-          <span id="enter-label">Sign in</span>
+          <span id="enter-label">Continue with Google</span>
         </button>
       </div>
       <svg class="book" viewBox="0 0 320 300" fill="none" aria-hidden="true">
