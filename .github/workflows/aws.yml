@@ -52,8 +52,23 @@ jobs:
         env:
           AWS_EC2_METADATA_DISABLED: "true"
 
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --group aws --group e2e --python 3.12
+      - run: uv run --frozen --group e2e playwright install --with-deps chromium
+      - run: uv run --frozen --group aws --group e2e python -m unittest discover -s e2e -t . -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: .e2e-artifacts/
+          retention-days: 7
+
   deploy:
-    needs: [lint, aws]
+    needs: [lint, aws, e2e]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: aws

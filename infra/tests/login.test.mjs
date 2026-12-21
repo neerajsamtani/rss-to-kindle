@@ -110,6 +110,15 @@ test("Shortcut URL waits for login without submitting any jobs", async () => {
   assert.equal(bad.sessionStorage.prefill, undefined);
 });
 
+test("the local Dev provider runs the same PKCE flow without Google branding", async () => {
+  const { getElementById, location } = await load("Dev");
+  assert.equal(getElementById("enter-label").textContent, "Sign in");
+  assert.ok(getElementById("google").hidden);
+  await getElementById("enter").click({preventDefault() {}});
+  assert.equal(location.next.searchParams.get("identity_provider"), "Dev");
+  assert.equal(location.next.searchParams.get("code_challenge_method"), "S256");
+});
+
 test("unconfigured sign-in does not redirect to password login", async () => {
   const app = await load("setup");
   assert.match(app.getElementById("notice").textContent, /setup is pending/);

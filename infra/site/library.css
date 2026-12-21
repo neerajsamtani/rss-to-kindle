@@ -4,7 +4,7 @@
 #notice { padding: 12px 16px; background: var(--amber-soft); color: #704611; border-radius: 10px; font-size: 14px; }
 nav { display: flex; gap: 12px; margin: 32px 0 16px; border-bottom: 1px solid var(--line); }
 nav button, .quiet { min-height: 38px; background: transparent; color: var(--green); padding: 0 10px; }
-nav button { border-radius: 0; border-bottom: 3px solid transparent; color: var(--muted); }
+nav button { width: auto; border-radius: 0; border-bottom: 3px solid transparent; color: var(--muted); }
 nav [aria-pressed=true] { border-color: var(--green); color: var(--green); }
 nav button:hover, .quiet:hover { background: var(--green-soft); }
 .upload { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 20px; }
