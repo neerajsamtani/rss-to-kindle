@@ -40,7 +40,7 @@ async function signIn() {
   storage.verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(storage.verifier));
   location.assign(config.login + "/oauth2/authorize?" + new URLSearchParams({
-    identity_provider: "Google",
+    identity_provider: config.provider,
     response_type: "code", scope: "openid", client_id: config.client, redirect_uri: redirect,
     state: storage.state, code_challenge_method: "S256", code_challenge: encode(challenge)
   }));
@@ -524,7 +524,8 @@ fetch("config.json").then(response => response.json()).then(async settings => {
   const google = config.provider === "Google";
   $("google").hidden = !google;
   $("enter-label").textContent = google ? "Continue with Google" : "Sign in";
-  if (!google) throw Error("Google sign-in setup is pending.");
+  // "Dev" is the local persona picker in dev/library_server.py; Cognito rejects it.
+  if (!google && config.provider !== "Dev") throw Error("Google sign-in setup is pending.");
   try { await authenticate(); }
   catch (error) {
     storage.removeItem("token");

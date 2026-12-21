@@ -36,6 +36,9 @@ aws = [
     "constructs>=10.8.1",
     "moto[dynamodb,s3,sqs,ssm]>=5.2.7",
 ]
+e2e = [
+    "playwright>=1.49",
+]
 dev = [
     "pre-commit>=4.5.1",
     "ruff>=0.6.0",

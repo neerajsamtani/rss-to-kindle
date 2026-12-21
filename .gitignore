@@ -12,3 +12,4 @@ build/
 /cdk.out/
 /.aws-build/
 /cdk.context.json
+/.e2e-artifacts/
