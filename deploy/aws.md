@@ -38,6 +38,28 @@ The app uses authorization code flow with PKCE and holds its access token in ses
 Repeat the command to rotate the Google client credentials. Normal CDK deployments reuse
 the existing stack parameters. No Google credentials are needed in GitHub Actions.
 
+### Use your own domain
+
+The library is served from its CloudFront URL by default. To use a subdomain whose DNS you
+manage with another registrar, such as `kindle.example.com`, deploy the current stack and run:
+
+```sh
+./kindle-aws domain kindle.example.com
+```
+
+The command requests a free ACM certificate in `us-east-1`, the only Region CloudFront accepts
+certificates from, and prints a validation CNAME. Add that record at your DNS provider and keep
+it, because ACM uses it to renew the certificate. Once the certificate is issued, the command
+attaches the hostname to CloudFront with SNI, at no extra cost, and adds it to the sign-in
+redirect URLs and allowed API origins. Finally, create a CNAME from the subdomain to the
+CloudFront domain the command prints. A registrar's URL redirect or forwarding record does not
+work, because it cannot serve HTTPS for your hostname. The CloudFront URL keeps working, and the
+Google client needs no change because Google redirects to Cognito.
+
+The hostname and certificate are stack parameters, so later deployments, including GitHub
+Actions, keep them and the hostname stays out of the repository. A root domain such as
+`example.com` needs a DNS provider that supports CNAME flattening or ALIAS records.
+
 ### Invite readers
 
 In **Settings → Invite readers**, enter a primary Google address and select **Add reader**.

@@ -50,7 +50,49 @@ class KindleStack(cdk.Stack):
                 cache_policy=cloudfront.CachePolicy.CACHING_DISABLED,
             ),
         )
-        origin = "https://" + distribution.distribution_domain_name
+        cloudfront_url = "https://" + distribution.distribution_domain_name
+
+        # Optional custom hostname. The certificate lives in us-east-1 (a CloudFront requirement)
+        # and is requested by `kindle-aws domain`, so deployments stay in one Region and the
+        # hostname stays out of the repository.
+        site_domain = cdk.CfnParameter(self, "SiteDomain", default="").value_as_string
+        site_cert = cdk.CfnParameter(self, "SiteCertificateArn", default="").value_as_string
+        custom = cdk.CfnCondition(
+            self,
+            "UseSiteDomain",
+            expression=cdk.Fn.condition_and(
+                cdk.Fn.condition_not(cdk.Fn.condition_equals(site_domain, "")),
+                cdk.Fn.condition_not(cdk.Fn.condition_equals(site_cert, "")),
+            ),
+        )
+        cfn_distribution = distribution.node.default_child
+        cfn_distribution.add_property_override(
+            "DistributionConfig.Aliases",
+            cdk.Fn.condition_if(custom.logical_id, [site_domain], cdk.Aws.NO_VALUE),
+        )
+        cfn_distribution.add_property_override(
+            "DistributionConfig.ViewerCertificate",
+            cdk.Fn.condition_if(
+                custom.logical_id,
+                {
+                    "AcmCertificateArn": site_cert,
+                    "SslSupportMethod": "sni-only",
+                    "MinimumProtocolVersion": "TLSv1.2_2021",
+                },
+                cdk.Aws.NO_VALUE,
+            ),
+        )
+        custom_url = "https://" + site_domain
+        origin = cdk.Fn.condition_if(custom.logical_id, custom_url, cloudfront_url).to_string()
+        # The CloudFront URL keeps working alongside the custom hostname.
+        allowed = cdk.Token.as_list(
+            cdk.Fn.condition_if(custom.logical_id, [custom_url, cloudfront_url], [cloudfront_url])
+        )
+        redirects = cdk.Token.as_list(
+            cdk.Fn.condition_if(
+                custom.logical_id, [custom_url + "/", cloudfront_url + "/"], [cloudfront_url + "/"]
+            )
+        )
 
         google_id = cdk.CfnParameter(self, "GoogleClientId", default="").value_as_string
         secret = cdk.CfnParameter(self, "GoogleClientSecret", default="", no_echo=True)
@@ -113,8 +155,8 @@ class KindleStack(cdk.Stack):
             o_auth=cognito.OAuthSettings(
                 flows=cognito.OAuthFlows(authorization_code_grant=True),
                 scopes=[cognito.OAuthScope.OPENID],
-                callback_urls=[origin + "/"],
-                logout_urls=[origin + "/"],
+                callback_urls=redirects,
+                logout_urls=redirects,
             ),
         )
 
@@ -141,7 +183,7 @@ class KindleStack(cdk.Stack):
             ],
             cors=[
                 s3.CorsRule(
-                    allowed_origins=[origin],
+                    allowed_origins=allowed,
                     allowed_methods=[s3.HttpMethods.POST],
                     allowed_headers=["*"],
                 )
@@ -285,7 +327,7 @@ class KindleStack(cdk.Stack):
             self,
             "Api",
             cors_preflight=gateway.CorsPreflightOptions(
-                allow_origins=[origin],
+                allow_origins=allowed,
                 allow_headers=["Authorization", "Content-Type"],
                 max_age=D.hours(1),
                 allow_methods=[
@@ -396,6 +438,7 @@ class KindleStack(cdk.Stack):
         for key, value in dict(
             AlarmTopicArn=alerts.topic_arn,
             SiteUrl=origin,
+            CloudFrontDomain=distribution.distribution_domain_name,
             ApiUrl=api.api_endpoint,
             UserPool=pool.user_pool_id,
             JobsTable=jobs.table_name,

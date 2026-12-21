@@ -123,6 +123,53 @@ class StackTests(unittest.TestCase):
             },
         )
 
+    def test_custom_domain_is_optional_and_keeps_the_cloudfront_url(self):
+        doc = self.synth().to_json()
+        self.assertEqual(doc["Parameters"]["SiteDomain"]["Default"], "")
+        self.assertEqual(doc["Parameters"]["SiteCertificateArn"]["Default"], "")
+        (config,) = [
+            r["Properties"]["DistributionConfig"]
+            for r in doc["Resources"].values()
+            if r["Type"] == "AWS::CloudFront::Distribution"
+        ]
+        self.assertEqual(
+            config["Aliases"],
+            {"Fn::If": ["UseSiteDomain", [{"Ref": "SiteDomain"}], {"Ref": "AWS::NoValue"}]},
+        )
+        certificate = config["ViewerCertificate"]["Fn::If"]
+        self.assertEqual(certificate[0], "UseSiteDomain")
+        self.assertEqual(
+            certificate[1],
+            {
+                "AcmCertificateArn": {"Ref": "SiteCertificateArn"},
+                "SslSupportMethod": "sni-only",
+                "MinimumProtocolVersion": "TLSv1.2_2021",
+            },
+        )
+        self.assertEqual(certificate[2], {"Ref": "AWS::NoValue"})
+
+        (client,) = [
+            r["Properties"]
+            for r in doc["Resources"].values()
+            if r["Type"] == "AWS::Cognito::UserPoolClient"
+        ]
+        (api,) = [
+            r["Properties"]
+            for r in doc["Resources"].values()
+            if r["Type"] == "AWS::ApiGatewayV2::Api"
+        ]
+        for urls in (
+            client["CallbackURLs"],
+            client["LogoutURLs"],
+            api["CorsConfiguration"]["AllowOrigins"],
+        ):
+            condition, with_domain, without = urls["Fn::If"]
+            self.assertEqual(condition, "UseSiteDomain")
+            self.assertEqual(len(with_domain), 2)
+            self.assertEqual(with_domain[1], without[0])
+            self.assertIn({"Ref": "SiteDomain"}, with_domain[0]["Fn::Join"][1])
+            self.assertEqual(len(without), 1)
+
     def test_operations(self):
         from infra.operations import Operations
 

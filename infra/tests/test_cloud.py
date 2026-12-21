@@ -275,6 +275,16 @@ class CloudTests(unittest.TestCase):
         ):
             manage.operator_arn(None)
 
+    def test_domain_certificate_is_reused(self):
+        from infra import manage
+
+        acm = boto3.client("acm", region_name="us-east-1")
+        arn = manage.site_certificate(acm, "kindle.example.com")
+        self.assertEqual(manage.site_certificate(acm, "kindle.example.com"), arn)
+        self.assertNotEqual(manage.site_certificate(acm, "books.example.com"), arn)
+        record = manage.validation_record(acm, arn)
+        self.assertEqual(record["Type"], "CNAME")
+
     def test_last_attempt_timeout_is_reconciled(self):
         job = store.claim(self.request()["id"], attempt=3)
         store.dispatch(job["id"])
