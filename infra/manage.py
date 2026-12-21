@@ -95,21 +95,13 @@ def deploy():
         click.echo("Authorized redirect URI: " + result["GoogleCallback"])
 
 
-def configure_google(owner, client_id, secret):
-    if not client_id.endswith(".apps.googleusercontent.com") or not secret or "@" not in owner:
-        raise click.ClickException(
-            "Provide the owner email, Google web client ID and client secret."
-        )
+def update_parameters(values: dict[str, str], missing: str):
+    """Change some stack parameters, reusing the template and every other parameter."""
     cf = boto3.client("cloudformation")
     stack = cf.describe_stacks(StackName="RssToKindle")["Stacks"][0]
-    values = {
-        "GoogleClientId": client_id,
-        "GoogleClientSecret": secret,
-        "GoogleOwner": owner.lower(),
-    }
     keys = {param["ParameterKey"] for param in stack["Parameters"]}
     if not keys.issuperset(values):
-        raise click.ClickException("Deploy the current CDK stack before enabling Google.")
+        raise click.ClickException(missing)
     params = [
         {"ParameterKey": key, "ParameterValue": values[key]}
         if key in values
@@ -127,6 +119,45 @@ def configure_google(owner, client_id, secret):
     )
 
 
+def configure_google(owner, client_id, secret):
+    if not client_id.endswith(".apps.googleusercontent.com") or not secret or "@" not in owner:
+        raise click.ClickException(
+            "Provide the owner email, Google web client ID and client secret."
+        )
+    update_parameters(
+        {
+            "GoogleClientId": client_id,
+            "GoogleClientSecret": secret,
+            "GoogleOwner": owner.lower(),
+        },
+        "Deploy the current CDK stack before enabling Google.",
+    )
+
+
+def site_certificate(acm, hostname: str) -> str:
+    """Reuse a pending or issued certificate for the hostname, or request one."""
+    pages = acm.get_paginator("list_certificates").paginate(
+        CertificateStatuses=["ISSUED", "PENDING_VALIDATION"]
+    )
+    for page in pages:
+        for cert in page["CertificateSummaryList"]:
+            if cert["DomainName"] == hostname:
+                return cert["CertificateArn"]
+    return acm.request_certificate(DomainName=hostname, ValidationMethod="DNS")["CertificateArn"]
+
+
+def validation_record(acm, arn: str) -> dict | None:
+    for _ in range(20):
+        cert = acm.describe_certificate(CertificateArn=arn)["Certificate"]
+        if cert["Status"] == "ISSUED":
+            return None
+        options = cert.get("DomainValidationOptions", [])
+        if options and "ResourceRecord" in options[0]:
+            return options[0]["ResourceRecord"]
+        time.sleep(3)
+    raise click.ClickException("ACM did not return a validation record. Run the command again.")
+
+
 @main.command()
 @click.argument("owner")
 def google(owner):
@@ -136,6 +167,33 @@ def google(owner):
     secret = click.prompt("Google client secret", hide_input=True)
     configure_google(owner.strip(), client_id.strip(), secret.strip())
     click.echo("Google sign-in enabled.")
+
+
+@main.command()
+@click.argument("hostname")
+def domain(hostname):
+    """Serve the library at HOSTNAME, a subdomain whose DNS you manage elsewhere."""
+    hostname = hostname.strip().lower().rstrip(".")
+    if "." not in hostname or "/" in hostname:
+        raise click.ClickException("Give a bare hostname such as kindle.example.com.")
+    # CloudFront only accepts certificates from us-east-1.
+    acm = boto3.client("acm", region_name="us-east-1")
+    arn = site_certificate(acm, hostname)
+    record = validation_record(acm, arn)
+    if record:
+        click.echo("Add this DNS record, then leave it in place for automatic renewal:")
+        click.echo(f"  {record['Type']}  {record['Name']}  ->  {record['Value']}")
+        click.echo("Waiting for ACM to validate the certificate...")
+        acm.get_waiter("certificate_validated").wait(
+            CertificateArn=arn, WaiterConfig={"Delay": 30, "MaxAttempts": 120}
+        )
+    update_parameters(
+        {"SiteDomain": hostname, "SiteCertificateArn": arn},
+        "Deploy the current CDK stack before adding a domain.",
+    )
+    target = outputs()["CloudFrontDomain"]
+    click.echo(f"Point DNS for {hostname} at CloudFront:  CNAME  {hostname}  ->  {target}")
+    click.echo(f"The library will then be available at https://{hostname}")
 
 
 @main.command()
