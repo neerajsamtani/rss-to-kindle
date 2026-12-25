@@ -18,7 +18,7 @@ import boto3
 from infra.tests import test_cloud
 from rss_to_kindle.cloud import devices, guide_worker, guides, preferences, store
 from rss_to_kindle.dictionary.characters import ModelError
-from rss_to_kindle.dictionary.epub import SECTION_CHARS
+from rss_to_kindle.dictionary.epub import SECTION_CHARS, read_book
 from tests.test_dictionary import epub
 
 UPLOAD = "a" * 32
@@ -229,6 +229,21 @@ class GuideTests(GuideCase):
         self.assertEqual((done["status"], done["title"]), ("ready", "Tale"))
         stored = store.books().get_object(Bucket="books-test", Key=done["book"])
         self.assertEqual(stored["Body"].read(), BOOK)
+
+    def test_chosen_title_is_used_for_the_book_and_its_guide(self):
+        chosen = {"upload": UPLOAD, "title": " My Tale "}
+        job = self.request(data={**chosen, "request_id": "epub-request-0002"})
+        done = test_cloud.CloudTests.run_job(self, job["id"])
+        self.assertEqual((done["status"], done["title"]), ("ready", "My Tale"))
+        stored = store.books().get_object(Bucket="books-test", Key=done["book"])
+        self.assertEqual(read_book(stored["Body"].read()).title, "My Tale")
+        guide = self.request(path="/dictionaries", data=chosen)
+        self.work()
+        self.assertEqual(self.built(guide["id"])[0], "My Tale")
+        for title in ("a\nb", "x" * 201, 5):
+            data = {**chosen, "title": title, "request_id": "epub-request-0003"}
+            self.request(data=data, status=400)
+            self.request(path="/dictionaries", data=data, status=400)
 
 
 class DeviceTests(GuideCase):

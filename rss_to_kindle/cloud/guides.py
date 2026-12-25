@@ -97,6 +97,7 @@ def change(guide: dict, **fields) -> bool:
 
 def create(user: str, data: dict) -> dict:
     upload = store.identifier(data.get("upload"))
+    title = store.book_title(data.get("title"))
     if not preferences.profile(user).get("openrouter_saved"):
         raise ValueError("Add your OpenRouter API key in Settings first.")
     guide_id = store.digest(f"{user}:guide:{upload}")
@@ -116,7 +117,7 @@ def create(user: str, data: dict) -> dict:
         kind="guide",
         owner=user,
         upload=upload,
-        title="",
+        title=title,
         status="queued",
         created=now,
         updated=now,

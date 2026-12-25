@@ -1,4 +1,4 @@
-"""Read an uploaded EPUB's text in reading order."""
+"""Read an uploaded EPUB's text in reading order, or change its title."""
 
 import posixpath
 import zipfile
@@ -10,11 +10,13 @@ from urllib.parse import unquote
 from lxml import etree
 
 MAX_TEXT_BYTES = 50_000_000
+MAX_UNPACKED_BYTES = 500_000_000
 SECTION_CHARS = 20_000
 BLOCKS = frozenset(
     "address article aside blockquote body dd div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 "
     "header hr li main nav ol p pre section table td th tr ul".split()
 )
+DC = "http://purl.org/dc/elements/1.1/"
 XML = etree.XMLParser(resolve_entities=False, no_network=True)
 
 
@@ -30,19 +32,56 @@ class Book:
     sections: list[str]
 
 
+UNREADABLE = (
+    zipfile.BadZipFile,
+    etree.XMLSyntaxError,
+    KeyError,
+    IndexError,
+    RuntimeError,
+    NotImplementedError,
+)
+
+
 def read_book(data: bytes) -> Book:
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
             return _read(archive)
-    except (
-        zipfile.BadZipFile,
-        etree.XMLSyntaxError,
-        KeyError,
-        IndexError,
-        RuntimeError,
-        NotImplementedError,
-    ) as exc:
+    except UNREADABLE as exc:
         raise BookError("This file is not a readable EPUB.") from exc
+
+
+def retitle(data: bytes, title: str) -> bytes:
+    """Return the EPUB with the title a Kindle shows replaced, and everything else as it was."""
+    output = BytesIO()
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as source, zipfile.ZipFile(output, "w") as target:
+            if sum(item.file_size for item in source.infolist()) > MAX_UNPACKED_BYTES:
+                raise BookError("This EPUB is too large.")
+            opf = _package_path(source.read("META-INF/container.xml"))
+            for item in source.infolist():
+                content = source.read(item)
+                if item.filename == opf:
+                    content = _with_title(content, title)
+                target.writestr(item, content)
+    except UNREADABLE as exc:
+        raise BookError("This file is not a readable EPUB.") from exc
+    return output.getvalue()
+
+
+def _package_path(container: bytes) -> str:
+    root = etree.fromstring(container, XML)
+    return root.xpath("//*[local-name()='rootfile']/@full-path")[0]
+
+
+def _with_title(package: bytes, title: str) -> bytes:
+    root = etree.fromstring(package, XML)
+    metadata = root.xpath("//*[local-name()='metadata']")[0]
+    found = metadata.xpath(".//*[local-name()='title']")
+    element = found[0] if found else etree.SubElement(metadata, f"{{{DC}}}title")
+    for child in list(element):
+        element.remove(child)
+    element.text = title
+    return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
 
 
 def _read(archive: zipfile.ZipFile) -> Book:
@@ -60,8 +99,7 @@ def _read(archive: zipfile.ZipFile) -> Book:
             raise BookError("This EPUB is too large.")
         return content
 
-    container = etree.fromstring(load("META-INF/container.xml"), XML)
-    opf = container.xpath("//*[local-name()='rootfile']/@full-path")[0]
+    opf = _package_path(load("META-INF/container.xml"))
     package = etree.fromstring(load(opf), XML)
 
     def meta(name: str, default: str) -> str:

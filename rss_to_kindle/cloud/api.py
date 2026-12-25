@@ -89,7 +89,8 @@ def route(user, member, method: str, path: str, data: dict, query: dict) -> tupl
         key = store.identifier(data.get("request_id"))
         if "upload" in data:
             upload = store.identifier(data["upload"])
-            item = store.enqueue(user, "upload", key, upload=upload)
+            title = store.book_title(data.get("title"))
+            item = store.enqueue(user, "upload", key, upload=upload, title=title)
         elif "original" in data:
             original = store.owned(user, store.identifier(data["original"]))
             if not original or not public(original)["downloadable"]:

@@ -11,7 +11,7 @@ from lxml import etree
 from rss_to_kindle.dictionary import characters as extraction
 from rss_to_kindle.dictionary import pipeline
 from rss_to_kindle.dictionary.compiler import entries, lookup_key, write_sources
-from rss_to_kindle.dictionary.epub import SECTION_CHARS, Book, BookError, read_book
+from rss_to_kindle.dictionary.epub import SECTION_CHARS, Book, BookError, read_book, retitle
 from rss_to_kindle.dictionary.models import Character
 
 STRANGER = Character(("Stranger",), ("Hooded traveller.",), ("Aldric",))
@@ -62,6 +62,23 @@ class EpubTests(unittest.TestCase):
         paragraph = "x" * (SECTION_CHARS - 10)
         book = read_book(epub({"a.xhtml": f"<p>{paragraph}</p>" * 4}))
         self.assertEqual(book.sections, [paragraph] * 4)
+
+    def test_retitling_changes_only_the_title(self) -> None:
+        original = epub({"a.xhtml": "<p>Text.</p>"}, {"mimetype": "application/epub+zip"})
+        changed = retitle(original, "Salt & <Sea>")
+        self.assertEqual(read_book(changed).title, "Salt & <Sea>")
+        with (
+            zipfile.ZipFile(BytesIO(original)) as before,
+            zipfile.ZipFile(BytesIO(changed)) as after,
+        ):
+            self.assertEqual(before.namelist(), after.namelist())
+            for old, new in zip(before.infolist(), after.infolist(), strict=True):
+                self.assertEqual(old.compress_type, new.compress_type)
+                if not old.filename.endswith(".opf"):
+                    self.assertEqual(before.read(old), after.read(new))
+        with patch("rss_to_kindle.dictionary.epub.MAX_UNPACKED_BYTES", 10):
+            with self.assertRaises(BookError):
+                retitle(original, "X")
 
     def test_unusable_files_are_rejected(self) -> None:
         for data in (

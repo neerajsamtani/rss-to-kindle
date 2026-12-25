@@ -16,7 +16,7 @@ function action(element, handler, event = "click") {
     notice();
     try { await handler(); }
     catch (error) { notice(error.message); }
-    finally { button.disabled = button.id === "upload" && !$("file").files.length; }
+    finally { button.disabled = false; }
   });
 }
 
@@ -174,7 +174,11 @@ function card(item) {
         if (confirm("Send another copy to your Kindle?")) await submit({original: item.id});
       });
     } else if (item.url && ["failed", "interrupted", "uncertain"].includes(item.status)) {
-      add("Use link", () => { $("link").value = item.url; $("link").focus(); });
+      add("Use link", () => {
+        if (!sending) pick(null);
+        $("link").value = item.url;
+        $("link").focus();
+      });
     }
   }
   if (item.error) main.append(node("p", item.error, "job-note detail-error"));
@@ -386,6 +390,7 @@ action($("profile"), async () => {
       Object.assign(library.page, {mode: info.delivery, scheduled: info.scheduled, warnings: info.warnings});
     }
     if (cache.has("guides")) cache.get("guides").page.ready = info.openrouter_saved;
+    if (picked && !sending) await offerGuide();
     showSettings(info);
     updateMode(info.delivery, info.scheduled);
     $("saved").textContent = "Settings saved.";
@@ -412,7 +417,8 @@ function updateMode(currentMode, scheduled) {
   $("description").textContent = mode === "preview"
     ? "Books are available for 30 days. Enable email delivery in Settings."
     : "New books are emailed to your Kindle and available here for 30 days.";
-  $("send").textContent = mode === "preview" ? "Create EPUB" : "Send to Kindle";
+  $("send").textContent = sendLabel();
+  if (!sending) $("upload").textContent = sendLabel();
   $("schedule").textContent = scheduled ?
     "Active feeds are checked every six hours." : "Use Check now or turn on automatic checks in Settings.";
 }
@@ -563,7 +569,7 @@ async function submit(fields) {
   }
   const job = await api("/jobs", "POST", {...fields, request_id: storage.request});
   storage.removeItem("fields");
-  $("link").value = "";
+  if (fields.url) $("link").value = "";
   notice("Request accepted. Check Library for progress.");
   $("filter").value = "all";
   const page = cache.get("library")?.page;
@@ -579,51 +585,154 @@ action($("subscribe"), async () => {
   $("feed").value = "";
   changeFeeds(feeds => [feed, ...feeds.filter(item => item.id !== feed.id)]);
 }, "submit");
-$("file").onchange = async () => {
-  const file = $("file").files[0];
-  // Uploading waits until the guide choice is on screen.
-  $("upload").disabled = true;
-  $("guide-choice").hidden = $("make-guide").disabled = true;
-  $("make-guide").checked = false;
-  if (!file) return;
-  if (!/\.epub$/i.test(file.name)) {
-    $("upload").disabled = false;
-    return;
+// The file waiting to be sent, and the upload it became. Trying again reuses that upload, so a
+// lost answer can't send the book twice.
+let picked = null, sending = null;
+
+const sendLabel = () => mode === "preview" ? "Add to Library" : "Send to Kindle";
+
+function pick(files) {
+  const [file] = files || [];
+  if (file) {
+    const problem = files.length > 1 ? "Add one file at a time." :
+      !/\.(pdf|epub)$/i.test(file.name) ? "Choose a PDF or EPUB." :
+      !file.size ? "This file is empty." :
+      file.size > 50 * 1024 ** 2 ? "Choose a file up to 50 MB." : "";
+    $(picked ? "upload-error" : "pick-error").textContent = problem;
+    if (problem) return;
   }
+  picked = file ? {file} : null;
+  $("pick-error").textContent = $("upload-error").textContent = "";
+  $("submit").hidden = Boolean(file);
+  $("file-form").hidden = !file;
+  if (!file) return;
+  $("file-name").textContent = file.name;
+  $("file-size").textContent = file.name.split(".").pop().toUpperCase() + ", " +
+    (file.size < 1e5 ? Math.ceil(file.size / 1e3) + " KB" : (file.size / 1e6).toFixed(1) + " MB");
+  $("picked").ariaLabel = "Chosen file: " + file.name;
+  $("title").value = file.name.replace(/\.[^.]*$/, "").normalize("NFC").slice(0, 200);
+  $("link-kept").hidden = !$("link").value;
+  $("picked").focus();
+  offerGuide().catch(e => notice(e.message));
+}
+
+async function offerGuide() {
+  const current = picked;
+  $("guide-choice").hidden = true;
+  $("make-guide").checked = false;
+  // Sending waits until the guide choice is on screen.
+  $("upload").disabled = /\.epub$/i.test(current.file.name);
+  if (!$("upload").disabled) return;
   const page = cache.get("guides")?.page || await readTab("guides").catch(() => {});
-  if ($("file").files[0] !== file) return;
+  if (picked !== current) return;
   const ready = Boolean(page?.ready);
   $("make-guide").checked = ready;
   $("make-guide").disabled = !ready;
-  $("guide-hint").textContent = ready ? "Look up a name on your Kindle to see who it is, without spoilers." :
-    "Add your OpenRouter API key in Settings first.";
+  $("guide-hint").hidden = !ready;
+  $("guide-setup").hidden = ready;
   $("guide-choice").hidden = $("upload").disabled = false;
-};
-async function send(file) {
-  if (!file || file.size > 50 * 1024 ** 2) throw Error("Choose a PDF or EPUB up to 50 MiB.");
+}
+
+async function send(file, signal) {
   const post = await api("/uploads", "POST");
+  signal.throwIfAborted();
   const body = new FormData();
   for (const [key,value] of Object.entries(post.fields)) body.append(key,value);
   body.append("file", file);
-  const response = await fetch(post.url, {method:"POST", body});
-  if (!response.ok) throw Error("The upload failed. Try again.");
+  // fetch can't report how much has been sent.
+  await new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    const fail = () => reject(Error("The upload failed. Your file is still here, so you can try again."));
+    request.upload.onprogress = event => {
+      if (!event.lengthComputable) return;
+      $("progress").value = event.loaded / event.total;
+      $("upload").textContent = "Uploading " + Math.floor(100 * event.loaded / event.total) + "%";
+    };
+    request.onload = () => request.status < 300 ? resolve() : fail();
+    request.onerror = fail;
+    request.onabort = () => reject(signal.reason);
+    signal.addEventListener("abort", () => request.abort());
+    request.open("POST", post.url);
+    request.send(body);
+  });
   return post.upload;
 }
-action($("upload"), async () => {
-  const makeGuide = $("make-guide").checked;
-  const upload = await send($("file").files[0]);
-  await submit({upload});
+
+function showSending(active) {
+  sending = active;
+  const guideReady = $("guide-hint").hidden === false;
+  $("title").disabled = Boolean(active);
+  $("make-guide").disabled = Boolean(active) || !guideReady;
+  // The button stays focusable, so keyboard users don't lose their place.
+  $("upload").ariaDisabled = active ? "true" : null;
+  $("unpick").textContent = active ? "Cancel" : "Remove";
+  $("unpick").disabled = false;
+  $("progress").hidden = !active;
+  $("progress").value = 0;
+  $("upload-status").textContent = active ? "Uploading" : "";
+  $("upload").textContent = active ? "Uploading…" : sendLabel();
+}
+
+$("file").addEventListener("change", () => {
+  const files = [...$("file").files];
+  // Cleared so that choosing the same file again still counts as a change.
   $("file").value = "";
-  $("guide-choice").hidden = true;
-  $("make-guide").checked = false;
+  if (files.length) pick(files);
+});
+$("unpick").addEventListener("click", () => {
+  if (sending) return sending.abort();
+  pick(null);
+  $("file").focus();
+});
+$("open-settings").addEventListener("click", () => switchTo("settings").catch(e => notice(e.message)));
+$("file-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (sending) return;
+  const current = picked, title = $("title").value.trim(), makeGuide = $("make-guide").checked;
+  notice();
+  $("upload-error").textContent = "";
+  const controller = new AbortController();
+  showSending(controller);
+  try {
+    current.upload ||= await send(current.file, controller.signal);
+    $("unpick").disabled = true;
+    $("progress").removeAttribute("value");
+    $("upload").textContent = $("upload-status").textContent = "Adding…";
+    await submit({upload: current.upload, title});
+  } catch (error) {
+    if (!controller.signal.aborted) $("upload-error").textContent = error.message;
+    return;
+  } finally {
+    showSending(null);
+  }
+  // The book is in, so the form is done even if its guide can't be started.
+  pick(null);
+  $("notice").focus();
   if (!makeGuide) return;
   try {
-    const guide = await api("/dictionaries", "POST", {upload});
+    const guide = await api("/dictionaries", "POST", {upload: current.upload, title});
     changeGuides(guides => [guide, ...guides.filter(other => other.id !== guide.id)]);
     notice("Book accepted. Its character guide takes several minutes and will appear in Guides.");
   } catch (error) {
-    throw Error("The book was accepted, but its guide was not started: " + error.message);
+    notice("The book was accepted, but its guide was not started: " + error.message);
   }
+});
+
+const draggedFiles = event => event.dataTransfer?.types.includes("Files");
+// Anywhere else on the page, a dropped file would replace the app.
+for (const type of ["dragover", "drop"])
+  document.documentElement.addEventListener(type, event => {
+    if (draggedFiles(event)) event.preventDefault();
+  });
+$("composer").addEventListener("dragover", event => {
+  if (draggedFiles(event) && !sending) $("composer").className = "submit-card dropping";
+});
+$("composer").addEventListener("dragleave", event => {
+  if (!$("composer").contains(event.relatedTarget)) $("composer").className = "submit-card";
+});
+$("composer").addEventListener("drop", event => {
+  $("composer").className = "submit-card";
+  if (draggedFiles(event) && !sending) pick([...event.dataTransfer.files]);
 });
 action($("device-form"), async () => {
   const {token, ...device} = await api("/devices", "POST", {name: $("device-name").value.trim()});

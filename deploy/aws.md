@@ -81,11 +81,12 @@ feed checks off. Running `./kindle-aws deploy` preserves those preferences.
 
 Library shows all requests. Filter the loaded history by available downloads, processing
 or requests needing attention. Load older requests to extend the results. Saved EPUBs
-can be downloaded or sent again without fetching the article.
+can be downloaded or sent again without fetching the article. When you upload a file you can edit its
+title, which is what the Kindle and any character guide show.
 
 For an iPhone share sheet shortcut, accept URLs, URL-encode the shared link and use
 **Open URLs** with `https://YOUR_CLOUDFRONT_HOST/?url=ENCODED_LINK`. The app fills in the
-link after Google sign-in. Review the link and tap the submit button to start conversion.
+link after Google sign-in. Review the link and tap **Send to Kindle** or **Add to Library**.
 The shared URL is part of the initial request, so avoid URLs containing private tokens.
 
 ## Character guides

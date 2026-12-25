@@ -99,7 +99,7 @@ class LibraryTests:
 
     def choose(self, page, name):
         # Playwright can fill a hidden input, which nobody could do before sign-in finishes.
-        expect(page.locator("#file")).to_be_visible()
+        expect(page.locator("#composer")).to_be_visible()
         page.set_input_files(
             "#file", {"name": name, "mimeType": "application/octet-stream", "buffer": b"simulated"}
         )
@@ -111,13 +111,16 @@ class LibraryTests:
         self.choose(page, "tale.epub")
         expect(page.locator("#make-guide")).to_be_checked()
         self.assert_fits_width(page)
+        expect(page.locator("#title")).to_have_value("tale")
+        page.fill("#title", "The Lost Manuscript")
         self.shot(page, "choice")
         page.click("#upload")
         expect(page.locator("#notice")).to_contain_text("character guide takes several minutes")
         expect(page.locator("#guide-choice")).to_be_hidden()
-        expect(self.first_card(page)).to_contain_text("upload")
+        expect(self.first_card(page)).to_contain_text("The Lost Manuscript")
         page.click("#guides")
         expect(page.locator("#rows .job-card")).to_have_count(3)
+        expect(self.first_card(page)).to_contain_text("The Lost Manuscript")
         expect(page.locator("#rows")).to_contain_text("On Bedside Paperwhite")
         self.assert_fits_width(page)
         card = self.first_card(page)
@@ -128,6 +131,74 @@ class LibraryTests:
         self.assertTrue(download.value.suggested_filename.endswith(".mobi"))
         card.get_by_role("button", name="Remove").click()
         expect(page.locator("#rows .job-card")).to_have_count(2)
+
+    def test_file_takes_over_the_form_and_a_typed_link_survives(self):
+        page = self.sign_in("owner")
+        page.fill("#link", "https://example.org/later")
+        self.shot(page, "link")
+        self.choose(page, "notes.txt")
+        expect(page.locator("#pick-error")).to_have_text("Choose a PDF or EPUB.")
+        self.choose(page, "wrong.pdf")
+        expect(page.locator("#send")).to_be_hidden()
+        expect(page.locator("#picked")).to_be_focused()
+        expect(page.locator("#link-kept")).to_be_visible()
+        page.click("#unpick")
+        expect(page.locator("#file")).to_be_focused()
+        self.choose(page, "paper.pdf")
+        page.press("#title", "Enter")
+        expect(page.locator("#notice")).to_be_focused()
+        expect(self.first_card(page)).to_contain_text("paper")
+        expect(page.locator("#link")).to_have_value("https://example.org/later")
+
+    def test_failed_and_cancelled_uploads_keep_the_file(self):
+        page = self.sign_in("owner")
+        page.route("**/dev-s3/upload", lambda route: route.abort())
+        self.choose(page, "paper.pdf")
+        page.fill("#title", "My paper")
+        page.click("#upload")
+        expect(page.locator("#upload-error")).to_contain_text("try again")
+        self.assert_fits_width(page)
+        self.shot(page, "failed")
+        page.unroute("**/dev-s3/upload")
+
+        held = []
+        page.route("**/dev-s3/upload", held.append)
+        page.click("#upload")
+        expect(page.locator("#title")).to_be_disabled()
+        self.shot(page, "uploading")
+        page.get_by_role("button", name="Cancel").click()
+        expect(page.locator("#title")).to_be_enabled()
+        expect(page.locator("#upload-error")).to_be_empty()
+        page.unroute("**/dev-s3/upload")
+
+        # The upload itself works, then the next step fails: only that step is repeated.
+        uploads = []
+        page.on("request", lambda r: uploads.append(r) if "dev-s3/upload" in r.url else None)
+        page.route(
+            "**/api/jobs", lambda r: r.abort() if r.request.method == "POST" else r.continue_()
+        )
+        page.click("#upload")
+        expect(page.locator("#upload-error")).not_to_be_empty()
+        page.unroute("**/api/jobs")
+        page.click("#upload")
+        expect(self.first_card(page)).to_contain_text("My paper")
+        self.assertEqual(len(uploads), 1)
+
+    def test_file_can_be_dropped_on_the_form(self):
+        page = self.sign_in("owner")
+        expect(page.locator("#composer")).to_be_visible()
+        drop = """names => {
+            const data = new DataTransfer();
+            for (const name of names) data.items.add(new File(["x"], name));
+            const options = {dataTransfer: data, bubbles: true, cancelable: true};
+            const form = document.getElementById("composer");
+            form.dispatchEvent(new DragEvent("dragover", options));
+            return !form.dispatchEvent(new DragEvent("drop", options));
+        }"""
+        self.assertTrue(page.evaluate(drop, ["a.pdf", "b.pdf"]))
+        expect(page.locator("#pick-error")).to_have_text("Add one file at a time.")
+        page.evaluate(drop, ["a.pdf"])
+        expect(page.locator("#title")).to_have_value("a")
 
     def test_book_can_be_sent_without_a_guide(self):
         page = self.sign_in("owner")
@@ -170,15 +241,14 @@ class LibraryTests:
     def test_guides_need_a_model_key(self):
         page = self.sign_in("reader")
         self.choose(page, "tale.epub")
-        expect(page.locator("#guide-hint")).to_contain_text("Settings")
         expect(page.locator("#make-guide")).to_be_disabled()
-        page.click("#settings")
+        self.shot(page, "setup")
+        page.click("#open-settings")
         page.fill("#openrouter", "sk-or-test")
         page.get_by_role("button", name="Save settings").click()
         expect(page.locator("#saved")).to_have_text("Settings saved.")
         expect(page.locator("#forget-openrouter")).to_be_visible()
         page.click("#library")
-        self.choose(page, "other.epub")
         expect(page.locator("#make-guide")).to_be_checked()
 
     def test_reader_has_a_private_library_without_invitations(self):

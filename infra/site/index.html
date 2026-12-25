@@ -56,23 +56,39 @@
       <p id="description">Sign in to collect articles, convert PDFs and manage your feeds.</p>
     </section>
     <p class="testing-note" id="expiry-warning" role="status" hidden></p>
-    <p role="status" id="notice" hidden></p>
+    <p role="status" id="notice" tabindex="-1" hidden></p>
     <div id="workspace" hidden>
       <section id="composer" class="submit-card">
         <form id="submit">
           <label for="link">Article or PDF link</label>
           <div class="input-row">
             <input type="url" required id="link" placeholder="https://example.com/article" maxlength="4096">
-            <button id="send">Create EPUB</button>
+            <button id="send">Add to Library</button>
           </div>
+          <p class="or">or</p>
+          <input type="file" class="unseen" accept="application/pdf,.pdf,application/epub+zip,.epub" id="file" aria-describedby="file-hint">
+          <label for="file" id="pick">Choose a PDF or EPUB</label>
+          <p class="form-hint" id="file-hint">Up to 50 MB. You can also drop a file here.</p>
+          <p class="form-error" id="pick-error" role="alert"></p>
         </form>
-        <label for="file" class="upload">Or choose a PDF or EPUB up to 50 MiB</label>
-        <input type="file" accept="application/pdf,.pdf,application/epub+zip,.epub" id="file">
-        <div id="guide-choice" hidden>
-          <label class="toggle"><input type="checkbox" id="make-guide"> Also make a character guide</label>
-          <p class="form-hint" id="guide-hint"></p>
-        </div>
-        <button class="quiet" id="upload" disabled>Upload file</button>
+        <form id="file-form" hidden>
+          <div id="picked" role="group" tabindex="-1">
+            <div><strong id="file-name"></strong><span id="file-size"></span></div>
+            <button type="button" class="quiet" id="unpick">Remove</button>
+          </div>
+          <label for="title">Title</label>
+          <input type="text" id="title" maxlength="200" placeholder="Leave blank to use the title in the file">
+          <div id="guide-choice" hidden>
+            <label class="toggle"><input type="checkbox" id="make-guide"> Also make a character guide</label>
+            <p class="form-hint" id="guide-hint">Look up a name on your Kindle to see who it is, without spoilers.</p>
+            <p class="form-hint" id="guide-setup" hidden>First add your OpenRouter API key in <button type="button" id="open-settings">Settings</button>.</p>
+          </div>
+          <progress id="progress" max="1" aria-label="Upload" hidden></progress>
+          <p class="unseen" id="upload-status" role="status"></p>
+          <p class="form-error" id="upload-error" role="alert"></p>
+          <button id="upload">Add to Library</button>
+          <p class="form-hint" id="link-kept" hidden>Your link is saved. It will be here after this file.</p>
+        </form>
       </section>
       <nav aria-label="Library sections">
         <button id="library" aria-pressed="true">Library</button>

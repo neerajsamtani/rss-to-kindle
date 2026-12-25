@@ -24,6 +24,15 @@ def identifier(value) -> str:
     return value
 
 
+def book_title(value) -> str:
+    """Validate the title a reader typed. Blank means the one inside the file."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > 200 or not value.isprintable():
+        raise ValueError("Use a title of up to 200 characters.")
+    return value.strip()
+
+
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 

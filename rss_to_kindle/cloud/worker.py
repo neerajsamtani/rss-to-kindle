@@ -2,12 +2,13 @@ import os
 import smtplib
 import ssl
 import time
+from dataclasses import replace
 from email.message import EmailMessage
 from urllib.parse import quote
 
 from botocore.exceptions import ClientError
 
-from ..dictionary.epub import BookError, read_book
+from ..dictionary.epub import BookError, read_book, retitle
 from ..extractor import (
     EmptyArticleError,
     LoginRequiredError,
@@ -40,13 +41,16 @@ def prepare(job: dict, config: dict) -> tuple[str, bytes]:
             raise EmptyArticleError("Upload a file up to 50 MiB.")
         if data.startswith(b"PK"):
             try:
-                return read_book(data).title[:512], data
+                book = read_book(data)
+                title = job.get("title") or book.title[:512]
+                return title, data if title == book.title[:512] else retitle(data, title)
             except BookError as exc:
                 raise EmptyArticleError(str(exc)) from None
         if not is_pdf(data, ""):
             raise EmptyArticleError("Upload a valid PDF or EPUB.")
         stage("extracting")
         article = extract_pdf_article(data, "upload.pdf")
+        article = replace(article, title=job.get("title") or article.title)
     else:
         config.update({k: v for k, v in job.items() if k.startswith("feed_")})
         article = extract_url_article(job["url"], config, on_stage=stage)

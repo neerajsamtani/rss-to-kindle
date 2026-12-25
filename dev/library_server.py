@@ -348,7 +348,7 @@ def _advance(job_id: str, delay: float) -> None:
             original = store.get(job["original"]) or {}
             title, book = original.get("title", title), original.get("book")
         else:
-            title = "Simulated: " + title.rsplit("/", 1)[-1]
+            title = job.get("title") or "Simulated: " + title.rsplit("/", 1)[-1]
             book = _book(job["history"], job_id, title)
         store.update(job, "building", title=title, book=book, expires=int(time.time()) + 30 * 86400)
     time.sleep(delay)

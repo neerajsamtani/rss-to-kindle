@@ -62,7 +62,7 @@ def build(guide: dict, remaining) -> None:
     book = read_book(data)
     if len(book.sections) > MAX_SECTIONS:
         raise BookError("This book is too long for a character guide.")
-    title = book.title[:200]
+    title = guide["title"] or book.title[:200]
     cached = read(guides.file_key(guide, "characters.json"))
 
     def save(work: str) -> None:
