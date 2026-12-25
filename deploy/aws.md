@@ -24,7 +24,9 @@ Replace `us-east-2` with your project's Region. For an IAM Identity Center profi
 The helper bootstraps the region if needed, runs the pinned CDK CLI via npx, and prints
 the CloudFront URL. Review the IAM changes at the CDK prompt. Bootstrap creates shared
 deployment resources including an execution role with the default CDK administrator policy.
-The Lambda ZIP uses Linux x86-64 dependencies built from the lockfile. Docker is optional.
+The Lambda ZIP uses Linux x86-64 dependencies built from the lockfile. Docker must
+be running for the first build, which compiles the dictionary compiler for Lambda. Later builds
+reuse it from `.aws-build/`.
 
 ### Sign in with Google
 
@@ -86,6 +88,42 @@ For an iPhone share sheet shortcut, accept URLs, URL-encode the shared link and 
 link after Google sign-in. Review the link and tap the submit button to start conversion.
 The shared URL is part of the initial request, so avoid URLs containing private tokens.
 
+## Character guides
+
+A character guide is a Kindle dictionary for one book. Select a name while reading, open the
+dictionary popup and switch to the guide to see who the character is.
+
+1. Create an [OpenRouter API key](https://openrouter.ai/settings/keys) and save it in
+   **Settings → Character guides**. Each reader uses their own key and pays for their own guides.
+   Consider setting a spending limit on the key. The book's text is sent to OpenRouter, restricted
+   to providers that say they don't collect user data.
+2. Upload an EPUB without copy protection and leave **Also make a character guide** ticked. The
+   guide is made once, alongside sending the book, and appears in **Guides**.
+3. Download the guide and copy it to `documents/dictionaries` on any Kindle, or pair a jailbroken
+   Kindle to receive guides over Wi-Fi.
+
+Each entry describes a character as the book first introduces them. Names they are given later open
+the same entry, which doesn't mention them. A surname shared by several characters lists all of
+them, which can include someone you haven't met yet. A guide is kept until you remove it, unlike
+library books.
+
+### Pair a jailbroken Kindle
+
+In **Guides → Kindles**, name the Kindle and choose **Add Kindle**. Start the SSH server in
+KOReader, replace `KINDLE_IP` in the command shown and run it once on your computer. The command
+contains the Kindle's token, which can only list and download that reader's guides and report
+what is installed. Removing the Kindle in the app revokes it immediately.
+
+The installer writes to `/mnt/us/extensions/character-guides` and adds one startup job,
+`/etc/upstart/character-guides.conf`, for which it briefly makes the system partition writable.
+The Kindle then syncs when Wi-Fi connects and every half hour while awake. It is never woken up.
+**Sync Dictionaries** in KUAL syncs on demand. If the startup job cannot be installed, use KUAL.
+
+- A Kindle software update removes the startup job. Remove the Kindle in the app, add it again
+  and run the new command.
+- Problems are recorded in `/mnt/us/extensions/character-guides/sync.log`.
+- To uninstall, run `sh /mnt/us/extensions/character-guides/uninstall.sh` over SSH.
+
 ## Test before enabling mail
 
 ```sh
@@ -137,7 +175,7 @@ before retrying. Saving settings may require resubmitting queued work.
 
 ## Alarm emails
 
-The CDK stack connects all five CloudWatch alarms to one SNS topic. To subscribe
+The CDK stack connects all seven CloudWatch alarms to one SNS topic. To subscribe
 an operator, deploy with the optional `AlarmEmail` parameter using your deployment
 profile in the project region. Leave it unset on a new stack to skip email.
 
@@ -148,7 +186,7 @@ npx --yes aws-cdk@2.1151.0 deploy RssToKindle --previous-parameters \
 
 Click **Confirm subscription** in the AWS email. After confirmation, SNS emails the
 operator when an alarm enters ALARM. There are no repeat or recovery emails.
-This covers Lambda errors in the API, worker, poller and recovery functions, plus
+This covers Lambda errors in the API, worker, poller, recovery, guide and device functions, plus
 visible messages in the dead-letter queue. Individual failed articles that the
 worker handles normally may only appear in Library.
 
@@ -167,12 +205,13 @@ and confirm again, or pass `--parameters AlarmEmail=` to remove the subscription
 - Check the CloudWatch alarms for errors and dead letters. See [Alarm emails](#alarm-emails)
   for notifications. Logs are retained for two weeks. Inspect the job state and
   confirm delivery before manually retrying anything from the dead-letter queue.
-- S3 objects are private. Signed links last five minutes. Uploaded PDFs are limited to
-  50 MiB and expire after one day. EPUBs expire after 30 days. S3 expiration is asynchronous.
+- S3 objects are private. Signed links last five minutes. Uploads are limited to
+  50 MiB and expire after one day. Library EPUBs expire after 30 days. Character guides stay
+  until their reader removes them. S3 expiration is asynchronous.
   Job history, including URLs, persists in DynamoDB with point-in-time recovery.
 - This creates billable resources. Check AWS Billing for actual usage. To remove the
   running app, use `npx --yes aws-cdk@2.1151.0 destroy RssToKindle`. This deletes the
-  Cognito pool and static site. The two DynamoDB tables, private book bucket, optional
+  Cognito pool and static site. The three DynamoDB tables, private book bucket, optional
   per-reader SSM parameters and shared CDK bootstrap resources remain. Review them separately before
   deleting any data. A new deployment creates fresh tables and a new bucket.
 

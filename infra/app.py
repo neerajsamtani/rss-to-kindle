@@ -202,7 +202,12 @@ class KindleStack(cdk.Stack):
                 ),
             )
 
-        jobs, feeds = table("Jobs"), table("Feeds")
+        jobs, feeds, guides = table("Jobs"), table("Feeds"), table("Guides")
+        guides.add_global_secondary_index(
+            index_name="byOwner",
+            partition_key=db.Attribute(name="owner", type=db.AttributeType.STRING),
+            sort_key=db.Attribute(name="created", type=db.AttributeType.STRING),
+        )
         identity.add_environment("JOBS", jobs.table_name)
         identity.add_to_role_policy(
             iam.PolicyStatement(
@@ -232,6 +237,15 @@ class KindleStack(cdk.Stack):
             self,
             "Queue",
             visibility_timeout=D.minutes(60),
+            enforce_ssl=True,
+            dead_letter_queue=sqs.DeadLetterQueue(queue=dlq, max_receive_count=3),
+        )
+        # Separate from the delivery queue: reading a novel takes minutes, and an article shouldn't
+        # wait for it. The timeout outlasts the 15 minute worker so work is never done twice.
+        guide_queue = sqs.Queue(
+            self,
+            "GuideQueue",
+            visibility_timeout=D.minutes(20),
             enforce_ssl=True,
             dead_letter_queue=sqs.DeadLetterQueue(queue=dlq, max_receive_count=3),
         )
@@ -271,14 +285,33 @@ class KindleStack(cdk.Stack):
         worker.add_event_source(sources.SqsEventSource(queue, batch_size=1, max_concurrency=2))
         books.grant_read(worker)
         books.grant_put(worker, "books/*")
-        worker.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["ssm:GetParameter"],
-                resources=[
-                    self.format_arn(service="ssm", resource="parameter" + param + "/users/*")
-                ],
-            )
+        read_secrets = iam.PolicyStatement(
+            actions=["ssm:GetParameter"],
+            resources=[self.format_arn(service="ssm", resource="parameter" + param + "/users/*")],
         )
+        worker.add_to_role_policy(read_secrets)
+        guide_worker = function(
+            "GuideWorker",
+            "guide_worker.worker",
+            900,
+            1024,
+            BUCKET=books.bucket_name,
+            CONFIG=param,
+            GUIDES=guides.table_name,
+            GUIDE_QUEUE=guide_queue.queue_url,
+            KINDLING_CLI="/var/task/bin/kindling-cli",
+        )
+        guide_worker.add_event_source(
+            sources.SqsEventSource(guide_queue, batch_size=1, max_concurrency=2)
+        )
+        guide_worker.add_to_role_policy(read_secrets)
+        guides.grant(guide_worker, "dynamodb:GetItem", "dynamodb:UpdateItem")
+        # Continues books that need more than one invocation.
+        guide_queue.grant_send_messages(guide_worker)
+        books.grant_read(guide_worker, "dictionaries/*")
+        books.grant_read(guide_worker, "uploads/*")
+        books.grant_put(guide_worker, "dictionaries/*")
+        books.grant_delete(guide_worker, "dictionaries/*")
         poller = function(
             "Poller", "poller.poll", 600, 512, FEEDS_TABLE=feeds.table_name, QUEUE=queue.queue_url
         )
@@ -293,7 +326,14 @@ class KindleStack(cdk.Stack):
             BUCKET=books.bucket_name,
             POLLER=poller.function_name,
             CONFIG=param,
+            GUIDES=guides.table_name,
+            GUIDE_QUEUE=guide_queue.queue_url,
         )
+        guides.grant_read_write_data(api_fn)
+        guide_queue.grant_send_messages(api_fn)
+        books.grant_read(api_fn, "uploads/*")
+        books.grant_read(api_fn, "dictionaries/*")
+        books.grant_delete(api_fn, "dictionaries/*")
         api_fn.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["ssm:GetParameter", "ssm:PutParameter"],
@@ -352,6 +392,54 @@ class KindleStack(cdk.Stack):
                 gateway.HttpMethod.DELETE,
             ],
             integration=integrations.HttpLambdaIntegration("Handler", api_fn),
+        )
+        # A Kindle can't use Google sign-in. It has its own function, which checks a revocable
+        # device token and can only read finished guides.
+        device_fn = fn.Function(
+            self,
+            "DeviceHandler",
+            code=code,
+            handler="rss_to_kindle.cloud.devices.handler",
+            runtime=fn.Runtime.PYTHON_3_12,
+            architecture=fn.Architecture.X86_64,
+            timeout=D.seconds(25),
+            memory_size=512,
+            log_group=logs.LogGroup(
+                self,
+                "DeviceHandlerLogs",
+                retention=logs.RetentionDays.TWO_WEEKS,
+                removal_policy=cdk.RemovalPolicy.DESTROY,
+            ),
+            environment={
+                "JOBS": jobs.table_name,
+                "GUIDES": guides.table_name,
+                "BUCKET": books.bucket_name,
+                "ACCESS": access,
+                "API": api.api_endpoint,
+            },
+        )
+        device_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem"],
+                resources=[jobs.table_arn],
+                conditions={
+                    "ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["invitations", "member#*"]}
+                },
+            )
+        )
+        guides.grant(device_fn, "dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem")
+        device_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:GetObject"],
+                resources=[books.arn_for_objects("dictionaries/*/guide.mobi")],
+            )
+        )
+        api.add_routes(
+            path="/device/{proxy+}",
+            methods=[gateway.HttpMethod.GET, gateway.HttpMethod.POST],
+            integration=integrations.HttpLambdaIntegration("Devices", device_fn),
+            authorizer=gateway.HttpNoneAuthorizer(),
+            authorization_scopes=[],
         )
         api.default_stage.node.default_child.default_route_settings = (
             gateway.CfnStage.RouteSettingsProperty(
@@ -412,6 +500,8 @@ class KindleStack(cdk.Stack):
             ("PollAlarm", poller.metric_errors()),
             ("RecoveryAlarm", recovery.metric_errors()),
             ("ApiAlarm", api_fn.metric_errors()),
+            ("GuideAlarm", guide_worker.metric_errors()),
+            ("DeviceAlarm", device_fn.metric_errors()),
         ]:
             alarm = cw.Alarm(
                 self,

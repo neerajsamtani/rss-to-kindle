@@ -34,6 +34,7 @@ os.environ.update(
     AWS_SECRET_ACCESS_KEY="testing",
     JOBS="jobs",
     FEEDS_TABLE="feeds",
+    GUIDES="guides",
     BUCKET="books-dev",
     CONFIG="/rss-to-kindle/config",
     ACCESS="invited",
@@ -52,7 +53,7 @@ from flask import (  # noqa: E402
 )
 from moto import mock_aws  # noqa: E402
 
-from rss_to_kindle.cloud import api, store  # noqa: E402
+from rss_to_kindle.cloud import api, devices, guide_worker, guides, store  # noqa: E402
 
 
 class Persona:
@@ -138,6 +139,26 @@ def _create_tables():
             )
         ],
     )
+    ddb.create_table(
+        TableName="guides",
+        KeySchema=[dict(AttributeName="id", KeyType="HASH")],
+        AttributeDefinitions=[
+            dict(AttributeName=k, AttributeType="S") for k in ("id", "owner", "created")
+        ],
+        BillingMode="PAY_PER_REQUEST",
+        GlobalSecondaryIndexes=[
+            dict(
+                IndexName="byOwner",
+                KeySchema=[
+                    dict(AttributeName="owner", KeyType="HASH"),
+                    dict(AttributeName="created", KeyType="RANGE"),
+                ],
+                Projection=dict(ProjectionType="ALL"),
+            )
+        ],
+    )
+    sqs = boto3.client("sqs")
+    os.environ["GUIDE_QUEUE"] = sqs.create_queue(QueueName="dev-guides")["QueueUrl"]
     os.environ["QUEUE"] = boto3.client("sqs").create_queue(QueueName="dev")["QueueUrl"]
     store.books().create_bucket(Bucket=os.environ["BUCKET"])
 
@@ -173,6 +194,49 @@ def _seed_job(user: str, index: int, status: str, minutes_ago: int, **fields) ->
     store.jobs().put_item(Item=item)
 
 
+def _seed_guides(owner: str) -> None:
+    device = store.digest("seed:device")
+    ready = store.digest("seed:guide:1")
+    for index, fields in enumerate(
+        (
+            dict(
+                id=ready,
+                title="The Glass Harbour",
+                status="ready",
+                filename="character-guide-the-glass-harbour-00000000.mobi",
+                sha256=hashlib.sha256(b"Simulated guide").hexdigest(),
+            ),
+            dict(
+                id=store.digest("seed:guide:2"),
+                title="A Winter Almanac",
+                status="failed",
+                error="OpenRouter refused the request (402).",
+            ),
+        )
+    ):
+        guide = dict(
+            kind="guide", owner=owner, created=_iso(60 + index), updated=_iso(60 + index), **fields
+        )
+        guides.table().put_item(Item=guide)
+        if guide["status"] == "ready":
+            store.books().put_object(
+                Bucket=os.environ["BUCKET"],
+                Key=guides.file_key(guide, "guide.mobi"),
+                Body=b"Simulated guide",
+            )
+    guides.table().put_item(
+        Item=dict(
+            id=device,
+            kind="device",
+            owner=owner,
+            name="Bedside Paperwhite",
+            created=_iso(600),
+            seen=_iso(12),
+            installed=[ready],
+        )
+    )
+
+
 def seed() -> None:
     _create_tables()
     table = store.jobs()
@@ -197,8 +261,10 @@ def seed() -> None:
             "smtp_host": "smtp.gmail.com",
             "scheduled": False,
             "revision": 1,
+            "openrouter_saved": True,
         }
     )
+    _seed_guides(owner)
     _seed_job(owner, 0, "ready", 5, title="A long read about quiet libraries")
     _seed_job(
         owner,
@@ -290,20 +356,46 @@ def _advance(job_id: str, delay: float) -> None:
         store.update(job, "ready")
 
 
+def _build_guide(guide_id: str, delay: float) -> None:
+    """Move a guide through the real states without a language model or compiler."""
+    for status, done in (("reading", 1), ("reading", 2), ("building", 3)):
+        time.sleep(delay)
+        with lock:
+            guide = guides.table().get_item(Key={"id": guide_id}).get("Item")
+            if not guide:
+                return
+            title = guide["title"] or "Uploaded book"
+            guides.change(guide, status=status, title=title, done=done, total=3)
+    time.sleep(delay)
+    with lock:
+        body = f"Simulated guide {title}".encode()
+        guide_worker.write(guide, "guide.mobi", body, "application/x-mobipocket-ebook")
+        guides.change(
+            guide,
+            status="ready",
+            filename=guide_worker.pipeline.filename(title, guide["id"]),
+            sha256=hashlib.sha256(body).hexdigest(),
+        )
+
+
+def _take(queue: str) -> list[str]:
+    sqs = _real_client("sqs")
+    found = sqs.receive_message(QueueUrl=queue, MaxNumberOfMessages=10).get("Messages", [])
+    for message in found:
+        sqs.delete_message(QueueUrl=queue, ReceiptHandle=message["ReceiptHandle"])
+    return [message["Body"] for message in found]
+
+
 def worker(delay: float) -> None:
     while True:
         try:
             with lock:
-                messages = _real_client("sqs").receive_message(
-                    QueueUrl=os.environ["QUEUE"], MaxNumberOfMessages=10
-                )
-                for message in messages.get("Messages", []):
-                    _real_client("sqs").delete_message(
-                        QueueUrl=os.environ["QUEUE"], ReceiptHandle=message["ReceiptHandle"]
-                    )
-            for message in messages.get("Messages", []):
-                if not message["Body"].startswith("remind#"):
-                    threading.Thread(target=_advance, args=(message["Body"], delay)).start()
+                jobs, builds = _take(os.environ["QUEUE"]), _take(os.environ["GUIDE_QUEUE"])
+            for body in jobs:
+                if not body.startswith("remind#"):
+                    threading.Thread(target=_advance, args=(body, delay)).start()
+            for body in builds:
+                threading.Thread(target=_build_guide, args=(body, delay)).start()
         except Exception as exc:  # A reset can swap the backend mid-poll.
             print(f"Simulated worker: {type(exc).__name__}: {exc}")
         time.sleep(0.5)
@@ -405,6 +497,21 @@ def create_app() -> Flask:
             return "Invalid logout request.", 400
         return redirect(request.args.get("logout_uri") or "/")
 
+    @app.route("/api/device/<path:path>", methods=["GET", "POST"])
+    def device_api(path):
+        os.environ["API"] = request.host_url + "api"
+        event = {
+            "requestContext": {"http": {"method": request.method}},
+            "rawPath": "/device/" + path,
+            "headers": {key.lower(): value for key, value in request.headers},
+            "body": request.get_data(as_text=True),
+        }
+        with lock:
+            result = devices.handler(event, None)
+        bucket = f"https://{os.environ['BUCKET']}.s3.us-east-1.amazonaws.com/"
+        body = result["body"].replace(bucket, request.host_url + "dev-s3/")
+        return Response(body, result["statusCode"], content_type="text/plain")
+
     @app.route("/api/<path:path>", methods=["GET", "POST", "PATCH", "DELETE"])
     def proxy(path):
         header = request.headers.get("Authorization", "")
@@ -428,7 +535,9 @@ def create_app() -> Flask:
                 # Presigned S3 URLs point at AWS; route the browser to the local stand-ins.
                 if path == "uploads":
                     data["url"] = request.host_url + "dev-s3/upload"
-                if "download" in data:
+                if "download" in data and path.startswith("dictionaries/"):
+                    data["download"] = f"/dev-s3/dictionaries/{persona.sub}/{data['id']}/guide.mobi"
+                elif "download" in data:
                     key = store.get(data["id"])["book"].removeprefix("books/")
                     data["download"] = "/dev-s3/books/" + key
                 body = json.dumps(data)
@@ -456,6 +565,22 @@ def create_app() -> Flask:
             data,
             content_type="application/epub+zip",
             headers={"Content-Disposition": 'attachment; filename="book.epub"'},
+        )
+
+    @app.get("/dev-s3/dictionaries/<path:key>")
+    def download_guide(key):
+        with lock:
+            try:
+                obj = store.books().get_object(
+                    Bucket=os.environ["BUCKET"], Key="dictionaries/" + key
+                )
+            except Exception:
+                abort(404)
+            data = obj["Body"].read()
+        return Response(
+            data,
+            content_type="application/x-mobipocket-ebook",
+            headers={"Content-Disposition": 'attachment; filename="character-guide.mobi"'},
         )
 
     @app.post("/dev/reset")

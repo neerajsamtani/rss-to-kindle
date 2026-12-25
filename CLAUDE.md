@@ -13,6 +13,7 @@ uv run rss-to-kindle fetch --days 7
 uv run rss-to-kindle substack-login --from-browser chrome
 uv run rss-to-kindle preview <url>
 uv run rss-to-kindle preview paper.pdf
+uv run rss-to-kindle dictionary book.epub
 ```
 
 For a local web service, bind Gunicorn to `127.0.0.1`, use one worker, and configure
@@ -54,7 +55,7 @@ uv run python -m dev.web_server                   # Self-hosted app: http://127.
 picker in place of Google, and the client still runs its real authorization code and PKCE
 exchange. Personas: `owner` (admin, sees invitations), `reader` (invited), `revoked` (signs in,
 then the API returns 403) and `stranger` (Cognito-style rejection at sign-in). The real API
-handler runs against moto with seeded jobs (over one page of history), feeds and settings. A
+handler runs against moto with seeded jobs (over one page of history), feeds, guides and settings. A
 simulated worker moves new jobs to `ready` in about two seconds; URLs containing `fail` fail.
 `POST /dev/reset` restores the seed data and `POST /dev/expire` ends every session.
 
@@ -84,6 +85,24 @@ geometry, and crops figures, equations, and tables from page renders. Keep its h
 general: check changes against several kinds of PDF (scans, two-column papers, reports,
 slides), not just one document. `state.py` tracks sent RSS article
 URLs in `~/.rss-to-kindle/sent.json`.
+
+`dictionary/` builds Kindle character dictionaries from EPUBs. `epub.py` splits the book into
+sections, `characters.py` reads them in order through OpenRouter, and `compiler.py` writes sources
+for `kindling-cli`. Each character is described once, as first introduced; names learned later open
+the entry without being shown in it. Descriptions are dropped unless the quote given for them is
+in the text, because models remember famous books and would add spoilers.
+Results are cached in `~/.rss-to-kindle/dictionaries/`; bump `PROMPT_VERSION` when the prompt
+changes. Kindling's released Linux binary needs a newer glibc than Lambda has, so build it for
+`x86_64-unknown-linux-musl` there.
+Never commit books or dictionaries made from them.
+
+On AWS, `cloud/guides.py` is the web API for guides and paired Kindles, `cloud/guide_worker.py`
+builds guides from their own queue and hands itself on before Lambda's time limit, and
+`cloud/devices.py` serves Kindles, which authenticate with a revocable token instead of Cognito.
+`kindle_client/` is the POSIX shell client. It runs as root on the Kindle: delete only fixed
+paths, and always return the system partition to read-only. `infra/tests/test_guides.py` runs the
+real scripts against the device handler. `infra/package.py` compiles Kindling in Docker once per
+version.
 
 The web service shares article fetching, extraction, EPUB generation, and SMTP delivery with the
 CLI. `web.py` serves the form and APIs; `job_queue.py` stores requests in SQLite and runs one

@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 ENV_PATH = Path(".env")
 ENV_EXAMPLE_PATH = Path(".env.example")
+DICTIONARY_MODEL = "anthropic/claude-haiku-5.5"
 
 
 def load_config(require_feeds: bool = True) -> dict:
@@ -117,6 +118,15 @@ def load_feeds() -> list[str]:
     """Load just the feed URLs from .env without full config validation."""
     load_dotenv()
     return _parse_feeds(os.getenv("FEEDS", ""))
+
+
+def load_dictionary_config() -> tuple[str, str]:
+    """Load the OpenRouter key and model used to generate character dictionaries."""
+    load_dotenv()
+    key = os.getenv("OPENROUTER_API_KEY", "")
+    if not key:
+        raise ValueError("Missing required environment variables: OPENROUTER_API_KEY")
+    return key, os.getenv("DICTIONARY_MODEL") or DICTIONARY_MODEL
 
 
 def _update_existing_env_key(key: str, new_line: str) -> bool:

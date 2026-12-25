@@ -24,11 +24,19 @@ class StackTests(unittest.TestCase):
         template.has_resource_properties(
             "AWS::ApiGatewayV2::Api", {"CorsConfiguration": {"MaxAge": 3600}}
         )
-        template.resource_count_is("AWS::ApiGatewayV2::Route", 4)
-        template.all_resources_properties(
-            "AWS::ApiGatewayV2::Route",
-            {"AuthorizationType": "JWT", "AuthorizationScopes": ["openid"]},
-        )
+        routes = [
+            r["Properties"]
+            for r in template.to_json()["Resources"].values()
+            if r["Type"] == "AWS::ApiGatewayV2::Route"
+        ]
+        self.assertEqual(len(routes), 6)
+        for route in routes:
+            # Only the device routes, which check their own token, may skip Cognito.
+            if route["RouteKey"] in ("GET /device/{proxy+}", "POST /device/{proxy+}"):
+                self.assertEqual(route["AuthorizationType"], "NONE")
+            else:
+                self.assertEqual(route["AuthorizationType"], "JWT")
+                self.assertEqual(route["AuthorizationScopes"], ["openid"])
         template.has_resource_properties(
             "AWS::Cognito::UserPool", {"AdminCreateUserConfig": {"AllowAdminCreateUserOnly": True}}
         )
@@ -52,6 +60,33 @@ class StackTests(unittest.TestCase):
         )
         self.assertNotIn("ses:Send", str(template.to_json()))
 
+    def test_devices_can_only_read_finished_guides(self):
+        resources = self.synth().to_json()["Resources"]
+        (policy,) = [
+            r["Properties"]["PolicyDocument"]["Statement"]
+            for key, r in resources.items()
+            if r["Type"] == "AWS::IAM::Policy" and key.startswith("DeviceHandler")
+        ]
+        actions = set()
+        for statement in policy:
+            found = statement["Action"]
+            actions.update([found] if isinstance(found, str) else found)
+            if "s3:GetObject" in found:
+                self.assertIn("/dictionaries/*/guide.mobi", str(statement["Resource"]))
+        self.assertEqual(
+            actions, {"dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem", "s3:GetObject"}
+        )
+
+    def test_guides_outlive_the_book_retention(self):
+        resources = self.synth().to_json()["Resources"]
+        prefixes = [
+            rule["Prefix"]
+            for r in resources.values()
+            if r["Type"] == "AWS::S3::Bucket"
+            for rule in r["Properties"].get("LifecycleConfiguration", {}).get("Rules", [])
+        ]
+        self.assertCountEqual(prefixes, ["books/", "uploads/"])
+
     def test_alarm_email_is_optional_and_scoped_to_stack_alarms(self):
         doc = self.synth().to_json()
         resources = doc["Resources"]
@@ -69,7 +104,7 @@ class StackTests(unittest.TestCase):
             for key, item in resources.items()
             if item["Type"] == "AWS::CloudWatch::Alarm"
         }
-        self.assertEqual(len(alarms), 5)
+        self.assertEqual(len(alarms), 7)
         for alarm in alarms.values():
             self.assertEqual(alarm["AlarmActions"], [topic])
             self.assertNotIn("OKActions", alarm)

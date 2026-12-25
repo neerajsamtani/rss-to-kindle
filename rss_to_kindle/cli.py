@@ -9,11 +9,15 @@ from dotenv import dotenv_values
 from .config import (
     ENV_PATH,
     load_config,
+    load_dictionary_config,
     load_feeds,
     load_substack_cookies,
     save_connect_cookies_to_env,
     save_cookie_to_env,
 )
+from .dictionary import pipeline
+from .dictionary.characters import openrouter
+from .dictionary.epub import read_book
 from .extractor import extract_article
 from .feed import fetch_feed, filter_recent
 from .fetcher import fetch_article_html
@@ -457,3 +461,45 @@ def preview(url, output):
 
     Path(output).write_bytes(epub_data)
     click.echo(f"Saved: {output}")
+
+
+@main.command()
+@click.argument("epub", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--output", "-o", type=click.Path(path_type=Path), help="Where to write the .mobi.")
+def dictionary(epub, output):
+    """Build a spoiler-safe Kindle character dictionary from an EPUB."""
+    data = epub.read_bytes()
+    cost = 0.0
+
+    def add(amount: float) -> None:
+        nonlocal cost
+        cost += amount
+
+    try:
+        key, model = load_dictionary_config()
+        compiler = pipeline.find_compiler()
+        book = read_book(data)
+        identifier = pipeline.book_id(data)
+        cache = STATE_DIR / "dictionaries" / f"{identifier[:16]}.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+
+        def save(text: str) -> None:
+            partial = cache.with_suffix(".tmp")
+            partial.write_text(text, "utf-8")
+            partial.replace(cache)
+
+        characters = pipeline.extract(
+            book,
+            model,
+            openrouter(key, model, add),
+            cache.read_text("utf-8") if cache.exists() else None,
+            save,
+            lambda done, total: click.echo(f"Reading section {done + 1} of {total}"),
+        )
+        output = output or Path(pipeline.filename(book.title, identifier))
+        pipeline.compile_dictionary(
+            characters, book.title, identifier, book.language, output, compiler
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Wrote {output} with {len(characters)} characters (model cost ${cost:.4f}).")

@@ -45,6 +45,11 @@ jobs:
         with:
           node-version: 22
       - run: uv sync --frozen --group aws --python 3.12
+      - name: Cache the dictionary compiler
+        uses: actions/cache@v4
+        with:
+          path: .aws-build/kindling-*
+          key: kindling-${{ hashFiles('infra/package.py') }}
       - run: uv run --frozen --group aws python -m unittest discover -s infra/tests -q
       - run: node --check infra/site/library.js
       - run: node --test infra/tests/login.test.mjs
@@ -85,6 +90,11 @@ jobs:
         with:
           node-version: 22
       - run: uv sync --frozen --group aws --python 3.12
+      - name: Cache the dictionary compiler
+        uses: actions/cache@v4
+        with:
+          path: .aws-build/kindling-*
+          key: kindling-${{ hashFiles('infra/package.py') }}
       - name: Check that this commit is still at the tip of main
         id: current
         env:

@@ -154,7 +154,7 @@ test("login warms other tabs and repeated navigation needs no requests", async (
   for (const tab of ["feeds", "settings", "library", "feeds"]) {
     await vm.runInContext(`switchTo("${tab}")`, app.context);
   }
-  assert.deepEqual(app.calls, ["config.json", "/jobs", "/feeds", "/settings"]);
+  assert.deepEqual(app.calls, ["config.json", "/jobs", "/feeds", "/dictionaries", "/settings"]);
   assert.equal(vm.runInContext("items[0].id", app.context), "feed");
 });
 

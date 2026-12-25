@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import time
 from datetime import UTC, datetime
 
@@ -15,6 +16,12 @@ UNCERTAIN = "Mail acceptance is unknown. Check your Kindle before submitting aga
 
 def now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def identifier(value) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", value):
+        raise ValueError("Invalid request identifier.")
+    return value
 
 
 def digest(value: str) -> str:

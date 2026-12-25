@@ -52,6 +52,13 @@ Already sent article URLs are recorded in `~/.rss-to-kindle/sent.json` to avoid 
 again. `uv run rss-to-kindle preview <url>` builds an EPUB locally without sending it; the
 argument can also be a local PDF file.
 
+### Character guides
+
+`rss-to-kindle dictionary book.epub` builds a Kindle dictionary that describes a book's
+characters as they are first introduced. It needs an OpenRouter API key and
+[Kindling](https://github.com/open-greek/kindling). The AWS library can also build guides and
+[sync them to a jailbroken Kindle](deploy/aws.md#character-guides).
+
 ### PDFs
 
 A URL that serves a PDF (a paper, report, or slide deck) is converted to a reflowable EPUB

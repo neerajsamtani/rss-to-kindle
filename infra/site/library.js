@@ -83,7 +83,7 @@ async function authenticate() {
     delete document.documentElement.dataset.auth;
     await switchTo("library");
     // Warm the other tabs without delaying Library. Failed reads retry on demand.
-    for (const tab of ["feeds", "settings"]) readTab(tab).catch(() => {});
+    for (const tab of ["feeds", "guides", "settings"]) readTab(tab).catch(() => {});
     if (storage.prefill) {
       $("link").value = storage.prefill;
       storage.removeItem("prefill");
@@ -133,8 +133,10 @@ function card(item) {
     action(button, handler);
     controls.append(button);
   };
-  main.append(node("h3", item.title || item.url || "PDF upload", ""));
-  if (section === "feeds") {
+  main.append(node("h3", item.title || item.url || (section === "guides" ? "New guide" : "Upload"), ""));
+  if (section === "guides") {
+    guideCard(item, main, side, add);
+  } else if (section === "feeds") {
     const path = "/feeds/" + item.id;
     main.append(node("p", !item.enabled ? "Paused" : item.checked ?
       "Last checked " + new Date(item.checked).toLocaleString() : "Waiting for first check", "job-note"));
@@ -179,6 +181,66 @@ function card(item) {
   side.append(controls);
   row.append(main, side);
   return row;
+}
+
+function guideCard(item, main, side, add) {
+  const path = "/dictionaries/" + item.id;
+  const reading = item.status === "reading" && item.total;
+  side.append(node("span", reading ? `reading ${item.done} of ${item.total}` : item.status,
+    "status-pill status-" + item.status));
+  if (item.status === "ready") {
+    const devices = cache.get("guides").page.devices;
+    const synced = devices.filter(device => device.installed.includes(item.id));
+    if (synced.length) main.append(node("p", "On " + synced.map(d => d.name).join(", "), "job-note"));
+    else if (devices.length) main.append(node("p", "Waiting for your Kindle to connect", "job-note"));
+  }
+  if (item.status === "failed") add("Try again", async () => {
+    const guide = await api(path, "PATCH", {});
+    changeGuides(guides => guides.map(other => other.id === item.id ? guide : other));
+  });
+  if (item.status === "ready") add("Download", async () => location.assign((await api(path)).download));
+  add("Remove", async () => {
+    if (!confirm("Remove this guide? Your Kindles will delete it at their next sync.")) return;
+    await api(path, "DELETE");
+    changeGuides(guides => guides.filter(other => other.id !== item.id));
+  });
+}
+
+function changeGuides(change, devices = kindles => kindles) {
+  if (!cache.has("guides")) {
+    pending.delete("guides");
+    if (section === "guides") refresh().catch(e => notice(e.message));
+    return;
+  }
+  const {page: old} = cache.get("guides");
+  const page = {...old, dictionaries: change(old.dictionaries), devices: devices(old.devices)};
+  // Reading the list again right away could return it as it was before the change.
+  pending.delete("guides");
+  remember("guides", page);
+  if (section === "guides") {
+    clearTimeout(timer);
+    display(page);
+  }
+}
+
+// The Kindle whose command is on screen. It can't be shown again.
+let paired;
+
+function showDevices(devices) {
+  $("devices").replaceChildren(...devices.map(device => {
+    const row = node("li", "", ""), about = node("div", "", "");
+    about.append(node("strong", device.name, ""), node("p", device.seen ?
+      "Last synced " + new Date(device.seen).toLocaleString() : "Not connected yet", "job-note"));
+    const remove = node("button", "Remove", "quiet");
+    action(remove, async () => {
+      if (!confirm("Remove " + device.name + "? It will stop receiving guides.")) return;
+      await api("/devices/" + device.id, "DELETE");
+      if (paired === device.id) $("pairing").hidden = true;
+      changeGuides(guides => guides, all => all.filter(other => other.id !== device.id));
+    });
+    row.append(about, remove);
+    return row;
+  }));
 }
 
 let profile, editing = false;
@@ -291,6 +353,8 @@ function showSettings(info) {
   $("sender").value = info.sender_email;
   $("password").placeholder = info.password_saved ? "Saved · leave blank to keep" : "App password";
   $("forget-mail").hidden = !info.password_saved;
+  $("openrouter").placeholder = info.openrouter_saved ? "Saved · leave blank to keep" : "sk-or-…";
+  $("forget-openrouter").hidden = !info.openrouter_saved;
   $("delivery").checked = info.delivery !== "preview";
   $("automatic").checked = info.scheduled;
   $("notify").checked = info.notify;
@@ -311,6 +375,8 @@ action($("profile"), async () => {
     data.delivery = $("delivery").checked ? "smtp" : "preview";
     if ($("password").value) data.sender_password = $("password").value;
     if ($("clear-password").checked) data.sender_password = "";
+    if ($("openrouter").value) data.openrouter_key = $("openrouter").value.trim();
+    if ($("clear-openrouter").checked) data.openrouter_key = "";
     const info = await api("/settings", "PATCH", data);
     editing = false;
     remember("settings", info);
@@ -319,6 +385,7 @@ action($("profile"), async () => {
       pending.delete("library");
       Object.assign(library.page, {mode: info.delivery, scheduled: info.scheduled, warnings: info.warnings});
     }
+    if (cache.has("guides")) cache.get("guides").page.ready = info.openrouter_saved;
     showSettings(info);
     updateMode(info.delivery, info.scheduled);
     $("saved").textContent = "Settings saved.";
@@ -352,8 +419,8 @@ function updateMode(currentMode, scheduled) {
 
 // Keep only API responses in this document. Never persist forms or credentials.
 const cache = new Map(), pending = new Map();
-const paths = {library: "/jobs", feeds: "/feeds", settings: "/settings"};
-const processing = item => ["queued","fetching","extracting","building","sending","retrying"].includes(item.status);
+const paths = {library: "/jobs", feeds: "/feeds", guides: "/dictionaries", settings: "/settings"};
+const processing = item => ["queued","fetching","extracting","reading","building","sending","retrying"].includes(item.status);
 
 function remember(tab, page) {
   // Supersede any GET that started before a successful write.
@@ -405,13 +472,18 @@ function display(page) {
     return;
   }
   clearTimeout(timer);
-  items = page.feeds || page.jobs;
+  items = page.feeds || page.dictionaries || page.jobs;
   cursor = page.cursor;
   if (section === "library") {
     updateMode(page.mode, page.scheduled);
     showWarnings(page.warnings);
     if (items.slice(0, 30).some(processing))
       timer = setTimeout(() => refresh().catch(e => notice(e.message)), 3000);
+  }
+  if (section === "guides") {
+    showDevices(page.devices);
+    if (items.some(processing))
+      timer = setTimeout(() => refresh().catch(e => notice(e.message)), 5000);
   }
   renderItems();
   $("more").hidden = !cursor;
@@ -440,7 +512,7 @@ async function refresh(older = false) {
 function renderItems() {
   const feeds = section === "feeds";
   const shown = items.filter(item => {
-    if (feeds) return true;
+    if (section !== "library") return true;
     switch ($("filter").value) {
       case "available": return item.downloadable;
       case "processing": return processing(item);
@@ -450,6 +522,7 @@ function renderItems() {
   });
   $("rows").replaceChildren(...shown.map(card));
   if (!shown.length) $("rows").append(node("li", feeds ? "Add a feed to start collecting articles." :
+    section === "guides" ? "Upload an EPUB above to make its character guide." :
     !items.length ? "Your first request will appear here." :
     cursor ? "No matches yet. Load older requests to see more." : "No matching requests.", "empty-history"));
 }
@@ -468,7 +541,9 @@ async function switchTo(next) {
     button.setAttribute("aria-pressed", button.id === next));
   $("subscribe").hidden = next !== "feeds";
   $("filter-label").hidden = next !== "library";
-  $("rows").hidden = $("composer").hidden = next === "settings";
+  $("rows").hidden = next === "settings";
+  $("composer").hidden = next === "settings";
+  $("kindles").hidden = next !== "guides";
   $("preferences").hidden = next !== "settings" || !cached;
   $("more").hidden = true;
   if (cached) {
@@ -504,18 +579,64 @@ action($("subscribe"), async () => {
   $("feed").value = "";
   changeFeeds(feeds => [feed, ...feeds.filter(item => item.id !== feed.id)]);
 }, "submit");
-$("file").onchange = () => { $("upload").disabled = !$("file").files.length; };
-action($("upload"), async () => {
+$("file").onchange = async () => {
   const file = $("file").files[0];
-  if (!file || file.size > 50 * 1024 ** 2) throw Error("Choose a PDF up to 50 MiB.");
+  // Uploading waits until the guide choice is on screen.
+  $("upload").disabled = true;
+  $("guide-choice").hidden = $("make-guide").disabled = true;
+  $("make-guide").checked = false;
+  if (!file) return;
+  if (!/\.epub$/i.test(file.name)) {
+    $("upload").disabled = false;
+    return;
+  }
+  const page = cache.get("guides")?.page || await readTab("guides").catch(() => {});
+  if ($("file").files[0] !== file) return;
+  const ready = Boolean(page?.ready);
+  $("make-guide").checked = ready;
+  $("make-guide").disabled = !ready;
+  $("guide-hint").textContent = ready ? "Look up a name on your Kindle to see who it is, without spoilers." :
+    "Add your OpenRouter API key in Settings first.";
+  $("guide-choice").hidden = $("upload").disabled = false;
+};
+async function send(file) {
+  if (!file || file.size > 50 * 1024 ** 2) throw Error("Choose a PDF or EPUB up to 50 MiB.");
   const post = await api("/uploads", "POST");
   const body = new FormData();
   for (const [key,value] of Object.entries(post.fields)) body.append(key,value);
   body.append("file", file);
   const response = await fetch(post.url, {method:"POST", body});
-  if (!response.ok) throw Error("PDF upload failed. Try again.");
-  await submit({upload:post.upload});
+  if (!response.ok) throw Error("The upload failed. Try again.");
+  return post.upload;
+}
+action($("upload"), async () => {
+  const makeGuide = $("make-guide").checked;
+  const upload = await send($("file").files[0]);
+  await submit({upload});
   $("file").value = "";
+  $("guide-choice").hidden = true;
+  $("make-guide").checked = false;
+  if (!makeGuide) return;
+  try {
+    const guide = await api("/dictionaries", "POST", {upload});
+    changeGuides(guides => [guide, ...guides.filter(other => other.id !== guide.id)]);
+    notice("Book accepted. Its character guide takes several minutes and will appear in Guides.");
+  } catch (error) {
+    throw Error("The book was accepted, but its guide was not started: " + error.message);
+  }
+});
+action($("device-form"), async () => {
+  const {token, ...device} = await api("/devices", "POST", {name: $("device-name").value.trim()});
+  $("device-form").reset();
+  $("pair-command").textContent =
+    `curl -fsS -H 'Authorization: Bearer ${token}' ${config.api}/device/install | ssh -p 2222 root@KINDLE_IP sh`;
+  paired = device.id;
+  $("pairing").hidden = false;
+  changeGuides(guides => guides, devices => [device, ...devices]);
+}, "submit");
+action($("copy-command"), async () => {
+  await navigator.clipboard.writeText($("pair-command").textContent);
+  notice("Command copied.");
 });
 document.querySelectorAll("nav button").forEach(button => action(button, () => switchTo(button.id)));
 action($("more"), () => refresh(true));

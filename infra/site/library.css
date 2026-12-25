@@ -100,3 +100,23 @@ input::file-selector-button { padding: 8px; background: var(--paper); border: 1p
 }
 #filter:hover { border-color: #bbc4bd; }
 #filter:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+
+#kindles { font-size: 14px; margin: 14px 0 24px; }
+#kindles h2 { font: 500 24px Georgia, serif; letter-spacing: -.03em; }
+#kindles label { margin: 14px 0 6px; font-size: 13px; color: var(--ink); }
+#kindles input {
+  min-width: 0; padding: 11px 12px; border-radius: 8px; border: 1px solid #bbc4bd;
+  background: white; color: var(--ink); font: 400 16px/1.45 system-ui, sans-serif;
+}
+#guide-choice { margin-top: 14px; }
+#guide-choice .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; }
+#guide-choice p { margin: 4px 0 0; }
+#devices { list-style: none; padding: 0; }
+#devices li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+#devices button { width: auto; color: var(--red); }
+#devices p { margin: 2px 0 0; }
+#pair-command {
+  margin: 12px 0; padding: 12px; border-radius: 8px; background: var(--green-soft);
+  font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.status-reading { color: var(--amber); background: var(--amber-soft); }

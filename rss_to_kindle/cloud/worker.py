@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from botocore.exceptions import ClientError
 
+from ..dictionary.epub import BookError, read_book
 from ..extractor import (
     EmptyArticleError,
     LoginRequiredError,
@@ -35,8 +36,15 @@ def prepare(job: dict, config: dict) -> tuple[str, bytes]:
             Bucket=os.environ["BUCKET"], Key=f"uploads/{job['history']}/{job['upload']}"
         )
         data = obj["Body"].read(MAX_PDF_BYTES + 1)
-        if len(data) > MAX_PDF_BYTES or not is_pdf(data, ""):
-            raise EmptyArticleError("Upload a valid PDF up to 50 MiB.")
+        if len(data) > MAX_PDF_BYTES:
+            raise EmptyArticleError("Upload a file up to 50 MiB.")
+        if data.startswith(b"PK"):
+            try:
+                return read_book(data).title[:512], data
+            except BookError as exc:
+                raise EmptyArticleError(str(exc)) from None
+        if not is_pdf(data, ""):
+            raise EmptyArticleError("Upload a valid PDF or EPUB.")
         stage("extracting")
         article = extract_pdf_article(data, "upload.pdf")
     else:

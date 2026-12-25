@@ -1,0 +1,11 @@
+{
+	"items": [
+		{
+			"name": "Character Guides",
+			"priority": 0,
+			"items": [
+				{ "name": "Sync Dictionaries", "priority": 1, "action": "sh", "params": "./sync.sh" }
+			]
+		}
+	]
+}

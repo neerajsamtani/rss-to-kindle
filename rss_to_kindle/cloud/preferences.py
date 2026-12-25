@@ -10,7 +10,12 @@ import boto3
 from . import store
 
 GMAIL = "smtp.gmail.com"
-SECRET_FIELDS = ("sender_password", "substack_session_cookie", "substack_connect_cookies")
+SECRET_FIELDS = (
+    "sender_password",
+    "substack_session_cookie",
+    "substack_connect_cookies",
+    "openrouter_key",
+)
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 
 
@@ -52,6 +57,7 @@ def public(info):
         "sender_email": info.get("sender_email", ""),
         "password_saved": info.get("password_saved", False),
         "cookies": info.get("cookies", False),
+        "openrouter_saved": info.get("openrouter_saved", False),
         "connected": info.get("connected", []),
         "delivery": mode(info),
         "scheduled": scheduled(info),
@@ -177,6 +183,7 @@ def save(user, data):
     info.update(
         password_saved=bool(private.get("sender_password")),
         cookies=bool(private.get("substack_session_cookie")),
+        openrouter_saved=bool(private.get("openrouter_key")),
         connected=sorted(private.get("substack_connect_cookies", {})),
         revision=revision + 1,
     )

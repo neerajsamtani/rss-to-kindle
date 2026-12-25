@@ -66,13 +66,18 @@
             <button id="send">Create EPUB</button>
           </div>
         </form>
-        <label for="file" class="upload">Or choose a PDF up to 50 MiB</label>
-        <input type="file" accept="application/pdf,.pdf" id="file">
-        <button class="quiet" id="upload" disabled>Upload PDF</button>
+        <label for="file" class="upload">Or choose a PDF or EPUB up to 50 MiB</label>
+        <input type="file" accept="application/pdf,.pdf,application/epub+zip,.epub" id="file">
+        <div id="guide-choice" hidden>
+          <label class="toggle"><input type="checkbox" id="make-guide"> Also make a character guide</label>
+          <p class="form-hint" id="guide-hint"></p>
+        </div>
+        <button class="quiet" id="upload" disabled>Upload file</button>
       </section>
       <nav aria-label="Library sections">
         <button id="library" aria-pressed="true">Library</button>
         <button id="feeds" aria-pressed="false">Feeds</button>
+        <button id="guides" aria-pressed="false">Guides</button>
         <button id="settings" aria-pressed="false">Settings</button>
       </nav>
       <label id="filter-label">Show
@@ -100,6 +105,11 @@
           <h2>Feed monitoring</h2>
           <label class="toggle"><input type="checkbox" id="automatic"> Check my active feeds every six hours</label>
           <p class="form-hint">Checks include the last three days and undated posts. Your first delivery can send several books.</p>
+          <hr>
+          <h2>Character guides</h2>
+          <p class="form-hint">A guide tells you who someone is when you look up their name on your Kindle, as the book first introduces them. Guides are written by a language model through <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">OpenRouter</a>, billed to your key. A novel costs roughly $0.15. The book’s text goes only to providers that say they don’t collect user data.</p>
+          <label>OpenRouter API key<input id="openrouter" type="password" autocomplete="new-password" placeholder="sk-or-…"></label>
+          <label class="toggle" id="forget-openrouter"><input id="clear-openrouter" type="checkbox"> Remove saved OpenRouter key</label>
           <hr>
           <details>
             <summary>Substack access</summary>
@@ -139,6 +149,21 @@
       </form>
       <ul class="job-list" id="rows"></ul>
       <button id="more" class="quiet" hidden>Load older requests ↓</button>
+      <section id="kindles" class="submit-card" hidden>
+        <h2>Kindles</h2>
+        <p class="form-hint">A jailbroken Kindle can fetch guides on its own over Wi-Fi. Otherwise, download a guide and copy it to <code>documents/dictionaries</code>.</p>
+        <ul id="devices"></ul>
+        <form id="device-form">
+          <label for="device-name">Name this Kindle</label>
+          <div class="input-row"><input type="text" id="device-name" required maxlength="60" placeholder="My Paperwhite"><button>Add Kindle</button></div>
+        </form>
+        <div id="pairing" hidden>
+          <p>Turn on <strong>SSH server</strong> in KOReader, put your Kindle’s address in place of <code>KINDLE_IP</code>, then run this once in a terminal on your computer:</p>
+          <pre id="pair-command" tabindex="0"></pre>
+          <button class="quiet" id="copy-command">Copy command</button>
+          <p class="form-hint">It holds this Kindle’s private key and is shown only once. Remove the Kindle here to cancel it. It adds a small startup job, so run a new command after a Kindle software update.</p>
+        </div>
+      </section>
     </div>
   </main>
 </body>

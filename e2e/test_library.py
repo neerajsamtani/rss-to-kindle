@@ -97,6 +97,90 @@ class LibraryTests:
         self.assert_fits_width(page)
         self.shot(page, "settings")
 
+    def choose(self, page, name):
+        # Playwright can fill a hidden input, which nobody could do before sign-in finishes.
+        expect(page.locator("#file")).to_be_visible()
+        page.set_input_files(
+            "#file", {"name": name, "mimeType": "application/octet-stream", "buffer": b"simulated"}
+        )
+
+    def test_guide_is_made_when_a_book_is_sent(self):
+        page = self.sign_in("owner")
+        self.choose(page, "paper.pdf")
+        expect(page.locator("#guide-choice")).to_be_hidden()
+        self.choose(page, "tale.epub")
+        expect(page.locator("#make-guide")).to_be_checked()
+        self.assert_fits_width(page)
+        self.shot(page, "choice")
+        page.click("#upload")
+        expect(page.locator("#notice")).to_contain_text("character guide takes several minutes")
+        expect(page.locator("#guide-choice")).to_be_hidden()
+        expect(self.first_card(page)).to_contain_text("upload")
+        page.click("#guides")
+        expect(page.locator("#rows .job-card")).to_have_count(3)
+        expect(page.locator("#rows")).to_contain_text("On Bedside Paperwhite")
+        self.assert_fits_width(page)
+        card = self.first_card(page)
+        expect(card.locator(".status-pill")).to_have_text("ready", timeout=15_000)
+        self.shot(page, "guides")
+        with page.expect_download() as download:
+            card.get_by_role("button", name="Download").click()
+        self.assertTrue(download.value.suggested_filename.endswith(".mobi"))
+        card.get_by_role("button", name="Remove").click()
+        expect(page.locator("#rows .job-card")).to_have_count(2)
+
+    def test_book_can_be_sent_without_a_guide(self):
+        page = self.sign_in("owner")
+        self.choose(page, "tale.epub")
+        expect(page.locator("#make-guide")).to_be_checked()
+        page.uncheck("#make-guide")
+        page.click("#upload")
+        expect(self.first_card(page)).to_contain_text("upload")
+        page.click("#guides")
+        expect(page.locator("#rows .job-card")).to_have_count(2)
+
+    def test_failed_guide_can_be_retried(self):
+        page = self.sign_in("owner")
+        page.click("#guides")
+        card = page.locator("#rows .job-card", has_text="A Winter Almanac")
+        expect(card).to_contain_text("OpenRouter refused")
+        card.get_by_role("button", name="Try again").click()
+        expect(card.locator(".status-pill")).to_have_text("ready", timeout=15_000)
+        expect(card).not_to_contain_text("OpenRouter refused")
+
+    def test_kindle_is_paired_and_removed(self):
+        page = self.sign_in("owner")
+        page.click("#guides")
+        page.fill("#device-name", "Travel Kindle")
+        page.get_by_role("button", name="Add Kindle").click()
+        command = page.locator("#pair-command")
+        expect(command).to_contain_text("/device/install | ssh -p 2222 root@KINDLE_IP sh")
+        expect(page.locator("#devices")).to_contain_text("Travel Kindle")
+        self.assert_fits_width(page)
+        self.shot(page, "pairing")
+        token = re.search(r"Bearer ([\w-]+)", command.inner_text())[1]
+        manifest = page.request.get(
+            server.url + "api/device/manifest", headers={"Authorization": "Bearer " + token}
+        )
+        self.assertIn("character-guide-the-glass-harbour", manifest.text())
+        page.locator("#devices li", has_text="Travel Kindle").get_by_role("button").click()
+        expect(page.locator("#devices li")).to_have_count(1)
+        expect(page.locator("#pairing")).to_be_hidden()
+
+    def test_guides_need_a_model_key(self):
+        page = self.sign_in("reader")
+        self.choose(page, "tale.epub")
+        expect(page.locator("#guide-hint")).to_contain_text("Settings")
+        expect(page.locator("#make-guide")).to_be_disabled()
+        page.click("#settings")
+        page.fill("#openrouter", "sk-or-test")
+        page.get_by_role("button", name="Save settings").click()
+        expect(page.locator("#saved")).to_have_text("Settings saved.")
+        expect(page.locator("#forget-openrouter")).to_be_visible()
+        page.click("#library")
+        self.choose(page, "other.epub")
+        expect(page.locator("#make-guide")).to_be_checked()
+
     def test_reader_has_a_private_library_without_invitations(self):
         page = self.sign_in("reader")
         expect(page.locator("#rows .job-card")).to_have_count(2)

@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -11,7 +10,7 @@ import boto3
 from boto3.dynamodb.conditions import Key
 
 from ..fetcher import MAX_PDF_BYTES
-from . import access, preferences, store
+from . import access, guides, preferences, store
 
 
 def public(job: dict) -> dict:
@@ -38,18 +37,12 @@ def url(data: dict) -> str:
     raise ValueError("Enter a public HTTP or HTTPS URL.")
 
 
-def identifier(value) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", value):
-        raise ValueError("Invalid request identifier.")
-    return value
-
-
 def route(user, member, method: str, path: str, data: dict, query: dict) -> tuple[int, dict]:
     bucket = os.environ["BUCKET"]
     if path == "/jobs" and method == "GET":
         options = {}
         if "cursor" in query:
-            previous = store.owned(user, identifier(query["cursor"]))
+            previous = store.owned(user, store.identifier(query["cursor"]))
             if previous:
                 options["ExclusiveStartKey"] = {
                     k: previous[k] for k in ("id", "history", "created")
@@ -93,12 +86,12 @@ def route(user, member, method: str, path: str, data: dict, query: dict) -> tupl
         )
         return 200, {"upload": upload, **post}
     if path == "/jobs" and method == "POST":
-        key = identifier(data.get("request_id"))
+        key = store.identifier(data.get("request_id"))
         if "upload" in data:
-            upload = identifier(data["upload"])
+            upload = store.identifier(data["upload"])
             item = store.enqueue(user, "upload", key, upload=upload)
         elif "original" in data:
-            original = store.owned(user, identifier(data["original"]))
+            original = store.owned(user, store.identifier(data["original"]))
             if not original or not public(original)["downloadable"]:
                 return 404, {"error": "This book is no longer available."}
             item = store.enqueue(user, "resend", key, original=original["id"])
@@ -106,7 +99,7 @@ def route(user, member, method: str, path: str, data: dict, query: dict) -> tupl
             item = store.enqueue(user, "manual", key, url=url(data))
         return 202, public(item)
     if path.startswith("/jobs/") and method == "GET":
-        item = store.owned(user, identifier(path.removeprefix("/jobs/")))
+        item = store.owned(user, store.identifier(path.removeprefix("/jobs/")))
         if item:
             result = public(item)
             if result["downloadable"]:
@@ -131,7 +124,7 @@ def route(user, member, method: str, path: str, data: dict, query: dict) -> tupl
             return 409, {"error": "Feed already exists."}
         return 201, item
     if path.startswith("/feeds/"):
-        key = {"id": identifier(path.removeprefix("/feeds/"))}
+        key = {"id": store.identifier(path.removeprefix("/feeds/"))}
         table = store.feeds()
         feed = table.get_item(Key=key, ConsistentRead=True).get("Item")
         if not feed or feed.get("owner") != user:
@@ -162,6 +155,8 @@ def route(user, member, method: str, path: str, data: dict, query: dict) -> tupl
                 Payload=json.dumps({"feed_id": key["id"], "owner": user}).encode(),
             )
             return 202, {}
+    if path.startswith(("/dictionaries", "/devices")):
+        return guides.route(user, method, path, data)
     return 404, {"error": "Resource not found."}
 
 
@@ -177,7 +172,7 @@ def api(event, context) -> dict:
     try:
         raw = event.get("body") or "{}"
         if len(raw) > 8192 or event.get("isBase64Encoded"):
-            raise ValueError("Use the PDF upload form for files.")
+            raise ValueError("Use the upload form for files.")
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("Expected a JSON object.")

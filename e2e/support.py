@@ -5,6 +5,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.request
@@ -37,11 +38,13 @@ class Server:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}/"
+        # A pipe nobody reads fills up with request logs and then blocks the server.
+        self.errors = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             [sys.executable, "-m", module, "--port", str(self.port), *args],
             cwd=ROOT,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=self.errors,
         )
         deadline = time.monotonic() + 30
         while True:
@@ -52,8 +55,9 @@ class Server:
                 return  # Up, even if this path refuses the request.
             except OSError:
                 if self.process.poll() is not None or time.monotonic() > deadline:
+                    self.errors.seek(0)
                     raise RuntimeError(
-                        f"{module} did not start:\n{self.process.stderr.read().decode()}"
+                        f"{module} did not start:\n{self.errors.read().decode()}"
                     ) from None
                 time.sleep(0.2)
 
@@ -63,7 +67,7 @@ class Server:
     def stop(self) -> None:
         self.process.terminate()
         self.process.wait(10)
-        self.process.stderr.close()
+        self.errors.close()
 
 
 class BrowserCase(unittest.TestCase):
