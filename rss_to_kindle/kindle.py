@@ -114,6 +114,8 @@ div.figure img { max-width: 100%; }
 blockquote { margin: 0.5em 1.5em; }
 ul.numbered { list-style: none; padding-left: 0.5em; }
 p.footnote { font-size: 0.85em; }
+div.summary { font-weight: bold; margin: 1em 0 0.5em; }
+div.details-body { margin-left: 1.5em; }
 """
 
 
@@ -184,7 +186,7 @@ def build_epub(article: Article) -> bytes:
     for filename, data in article.images.items():
         media_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
         img_item = epub.EpubItem(
-            uid=filename,
+            uid=f"image-{filename}",
             file_name=f"images/{filename}",
             media_type=media_type,
             content=data,

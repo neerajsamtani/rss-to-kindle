@@ -293,6 +293,23 @@ class ExtractionTests(unittest.TestCase):
         self.assertFalse(doc.xpath("//img[@src or @srcset] | //source[@src or @srcset]"))
         self.assertEqual(doc.xpath("//figcaption/text()"), ["Caption remains visible"])
 
+    def test_svg_files_become_png(self) -> None:
+        response = FetchedPage(
+            200,
+            httpx.Headers({"content-type": "image/svg+xml"}),
+            b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">'
+            b'<rect width="20" height="20"/></svg>',
+            "https://public.example/chart.svg",
+        )
+        with patch("rss_to_kindle.extractor.safe_http_get", return_value=response):
+            cleaned, images = _download_images(
+                '<p><img src="https://public.example/chart.svg"></p>'
+            )
+        [(filename, data)] = images.items()
+        self.assertTrue(filename.endswith(".png"))
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertEqual(html.fromstring(cleaned).xpath("//img/@width"), ["40"])
+
     def test_image_limit_strips_sources_from_unprocessed_images(self) -> None:
         raw_html = (
             '<figure><img src="https://public.example/one.png" alt="One">'

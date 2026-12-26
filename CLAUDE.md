@@ -78,7 +78,9 @@ changing layout. Keep `dev/` out of the CDK stack and the Lambda bundle.
 
 The CLI coordinates the feed and article pipeline: `feed.py` parses RSS entries, `fetcher.py`
 downloads article pages, `extractor.py` cleans content and images, and `kindle.py` builds and
-sends EPUBs. `pipeline.py` coordinates one-off URL delivery. When a URL serves a PDF,
+sends EPUBs. One `<audio>`, `<video>` or inline `<svg>` makes Kindle deliver a whole book as fixed
+pages (error E016), so the extractor replaces them; `svg.py` renders drawings to PNG with resvg and a
+bundled font, as Lambda and Docker have none. `pipeline.py` coordinates one-off URL delivery. When a URL serves a PDF,
 `extract_url_article` hands it to `pdf.py`, which uses pypdfium2. It segments each page into
 columns with a recursive XY-cut, rebuilds paragraphs, headings, lists, and footnotes from text
 geometry, and crops figures, equations, and tables from page renders. Keep its heuristics

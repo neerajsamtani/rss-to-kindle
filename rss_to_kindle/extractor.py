@@ -1,8 +1,11 @@
 import hashlib
 import json
+import re
 import time
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime
 from urllib.parse import urljoin, urlparse
 
 import lxml.etree
@@ -20,10 +23,14 @@ from .fetcher import (
     safe_http_get,
     substack_cookies_for_url,
 )
+from .svg import has_text, is_decorative, is_svg, prepare_inline_svg, render_svg
 
 MAX_ARTICLE_IMAGES = 30
 MAX_TOTAL_IMAGE_BYTES = 48 * 1024 * 1024
 MAX_IMAGE_DOWNLOAD_SECONDS = 45
+MAX_DRAWING_SECONDS = 45
+# Drawings at least this many CSS pixels wide fill the Kindle page.
+WIDE_DRAWING = 500
 
 
 class LoginRequiredError(RuntimeError):
@@ -114,9 +121,18 @@ def _extract_meta(raw_html: str) -> dict[str, str | None]:
     if published_meta is not None:
         value = (published_meta.get("content") or "").strip()
         if value:
-            result["published"] = value
+            result["published"] = _readable_date(value)
 
     return result
+
+
+def _readable_date(value: str) -> str:
+    """Show machine-readable ISO timestamps as a plain date; leave other formats alone."""
+    try:
+        date = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    return f"{date:%B} {date.day}, {date.year}"
 
 
 def _simplify_headers(raw_html: str) -> str:
@@ -139,6 +155,87 @@ def _simplify_headers(raw_html: str) -> str:
                 del heading.attrib["class"]
 
     return lxml.html.tostring(doc, encoding="unicode")
+
+
+def _extract_drawings(raw_html: str) -> tuple[str, dict[str, lxml.html.HtmlElement]]:
+    """Swap inline SVG for image placeholders before cleaning strips its sizes and styles.
+
+    The returned drawings stay in an untouched copy of the page, where they can still find
+    the symbols and styles they share with it.
+    """
+    doc = lxml.html.fromstring(raw_html)
+    page = deepcopy(doc)
+    query = "//svg[not(ancestor::svg)]"
+    drawings = {}
+    for svg, original in zip(doc.xpath(query), page.xpath(query), strict=True):
+        if svg.getparent() is None or is_decorative(original):
+            continue
+        # MathJax repeats each drawn formula as hidden text for screen readers.
+        for duplicate in svg.xpath("ancestor::mjx-container//mjx-assistive-mml"):
+            duplicate.drop_tree()
+        key = str(len(drawings))
+        placeholder = lxml.html.Element("img")
+        placeholder.set("data-kindle-svg", key)
+        placeholder.tail = svg.tail
+        # Readability drops nested wrappers holding only an image, but leaves figures alone.
+        wrapper = svg
+        while (
+            (parent := wrapper.getparent()) is not None
+            and parent.tag == "div"
+            and parent.getparent() is not None
+            and len(parent) == 1
+            and not (parent.text or "").strip()
+            and not (wrapper.tail or "").strip()
+        ):
+            wrapper = parent
+        if wrapper is not svg:
+            placeholder.tail = None
+            figure = lxml.html.Element("figure")
+            figure.append(placeholder)
+            placeholder, figure.tail = figure, wrapper.tail
+        wrapper.getparent().replace(wrapper, placeholder)
+        drawings[key] = original
+    return lxml.html.tostring(doc, encoding="unicode"), drawings
+
+
+def _set_display_width(img: lxml.html.HtmlElement, width: int) -> None:
+    """Keep small drawings small; larger ones may use the whole page width."""
+    if width < WIDE_DRAWING:
+        img.set("width", str(width))
+
+
+def _render_drawings(
+    content: str, drawings: dict[str, lxml.html.HtmlElement]
+) -> tuple[str, dict[str, bytes]]:
+    """Fill in the placeholders that readability kept with rendered PNGs."""
+    doc = lxml.html.fromstring(content)
+    images: dict[str, bytes] = {}
+    deadline = time.monotonic() + MAX_DRAWING_SECONDS
+    for img in doc.xpath("//img[@data-kindle-svg]"):
+        svg = drawings[img.attrib.pop("data-kindle-svg")]
+        label = " ".join((svg.get("aria-label") or svg.findtext("title") or "").split())
+        rendered = render_svg(prepare_inline_svg(svg)) if time.monotonic() < deadline else None
+        if rendered:
+            data, width = rendered
+            filename = f"{hashlib.md5(data).hexdigest()}.png"
+            images[filename] = data
+            img.set("src", f"images/{filename}")
+            img.set("alt", label)
+            if (svg.get("width") or "").endswith("ex"):
+                # Formulas are sized and aligned relative to the surrounding text.
+                align = re.search(r"vertical-align:\s*[-\d.]+ex", svg.get("style") or "")
+                img.set("style", f"width: {width / 16:.2f}em; {align[0] if align else ''}")
+            else:
+                _set_display_width(img, width)
+        elif has_text(svg):
+            # Say so rather than let the article refer to a diagram that is not there.
+            note = lxml.html.Element("em")
+            note.text = f"[Diagram not shown: {label}]" if label else "[Diagram not shown]"
+            note.tail = img.tail
+            img.getparent().replace(img, note)
+        else:
+            img.drop_tree()
+    return lxml.html.tostring(doc, encoding="unicode"), images
 
 
 def _extract_content(raw_html: str) -> str:
@@ -175,6 +272,54 @@ def _extract_content(raw_html: str) -> str:
         element = preserved[placeholder.get("data-kindle-preserved")]
         element.tail = placeholder.tail
         placeholder.getparent().replace(placeholder, element)
+    return lxml.html.tostring(doc, encoding="unicode")
+
+
+def _replace_unsupported_elements(content: str, base_url: str = "") -> str:
+    """Replace elements Kindle cannot reflow with plain equivalents.
+
+    A single <audio>, <video> or inline <svg> makes Send to Kindle deliver the whole
+    document as fixed pages (error E016), even when the markup is valid.
+    """
+    doc = lxml.html.fromstring(content)
+
+    for player in doc.xpath("//audio | //video"):
+        sources = player.xpath("./@src | .//source/@src")
+        url = urljoin(base_url, sources[0]) if sources else ""
+        # A span is valid wherever a player is, including inside a paragraph.
+        replacement = lxml.html.Element("span")
+        if url.startswith(("http://", "https://")):
+            link = lxml.html.Element("a", href=url)
+            link.text = "Listen to the audio" if player.tag == "audio" else "Watch the video"
+            replacement.append(link)
+        replacement.tail = player.tail
+        player.getparent().replace(player, replacement)
+
+    # Drawings were already swapped for images, so only icons are left.
+    for svg in doc.xpath("//svg[not(ancestor::svg)]"):
+        svg.drop_tree()
+
+    # Kindle cannot expand a collapsed section, so show it as a heading over indented content.
+    for details in doc.xpath("//details"):
+        body = lxml.html.Element("div")
+        body.set("class", "details-body")
+        body.text = details.text
+        details.text = None
+        summary = details.find("summary")
+        for child in list(details):
+            if child is not summary:
+                body.append(child)
+        if summary is not None:
+            # Text directly after the heading belongs to the content.
+            body.text = (body.text or "") + (summary.tail or "")
+            summary.tail = None
+            summary.tag = "div"
+            summary.set("class", "summary")
+        details.append(body)
+        details.tag = "div"
+        details.attrib.pop("open", None)
+        details.attrib.pop("name", None)
+
     return lxml.html.tostring(doc, encoding="unicode")
 
 
@@ -245,7 +390,7 @@ def _download_images(
     deadline = time.monotonic() + MAX_IMAGE_DOWNLOAD_SECONDS
     downloaded_bytes = 0
 
-    for image_index, img in enumerate(doc.iter("img")):
+    for image_index, img in enumerate(doc.xpath("//img[not(@data-kindle-svg)]")):
         for attr in ("srcset", "sizes"):
             img.attrib.pop(attr, None)
         src = img.get("src")
@@ -277,6 +422,17 @@ def _download_images(
             continue
 
         downloaded_bytes += len(resp.content)
+        if is_svg(resp.content):
+            rendered = render_svg(resp.content)
+            if rendered is None:
+                img.attrib.pop("src", None)
+                continue
+            data, width = rendered
+            filename = f"{hashlib.md5(src.encode()).hexdigest()}.png"
+            images[filename] = data
+            img.set("src", f"images/{filename}")
+            _set_display_width(img, width)
+            continue
         compressed = _compress_image(resp.content)
         if compressed != resp.content:
             filename = f"{hashlib.md5(src.encode()).hexdigest()}.jpg"
@@ -317,7 +473,8 @@ def extract_article(
     title = (meta["og_title"] or Document(raw_html).title() or "Untitled").strip()
     if author == UNKNOWN_AUTHOR and meta["author"]:
         author = meta["author"]
-    content = _extract_content(raw_html)
+    raw_html, drawings = _extract_drawings(raw_html)
+    content = _replace_unsupported_elements(_extract_content(raw_html), base_url=url)
     if url:
         doc = lxml.html.fromstring(content)
         for anchor in doc.iter("a"):
@@ -327,6 +484,8 @@ def extract_article(
         content = lxml.html.tostring(doc, encoding="unicode")
 
     content, images = _download_images(content, base_url=url)
+    content, drawn = _render_drawings(content, drawings)
+    images |= drawn
 
     cover_image_url = meta["og_image"]
     if cover_image_url and url:
