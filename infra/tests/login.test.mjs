@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const script = readFileSync(new URL("../site/library.js", import.meta.url), "utf8");
 
-async function load(provider, search = "", respond) {
+async function load(provider, search = "", respond, saved = {}) {
   const elements = new Map();
   function getElementById(id) {
     if (!elements.has(id)) elements.set(id, {
@@ -22,24 +22,29 @@ async function load(provider, search = "", respond) {
     assign(url) { this.next = new URL(url); }
   };
   const sessionStorage = {
-    clear() { delete this.token; },
+    clear() { for (const key of ["state", "verifier", "prefill"]) delete this[key]; },
     removeItem(key) { delete this[key]; }
   };
+  const localStorage = { ...saved, removeItem(key) { delete this[key]; } };
   const calls = [];
   const context = vm.createContext({
     document: { documentElement: { dataset: {}, addEventListener() {} }, getElementById, querySelectorAll: () => [], createElement: () => ({append() {}, addEventListener() {}}) },
-    location, sessionStorage, history: { replaceState() {} },
+    location, sessionStorage, localStorage, addEventListener() {}, history: { replaceState() {} },
     URL, URLSearchParams, crypto: webcrypto, TextEncoder, btoa,
     clearTimeout, setTimeout() {},
     fetch: async (url, options) => {
       calls.push(url);
-      if (options) return {ok:true, status:200, json:async () => structuredClone(await respond(options, url))};
+      if (options) {
+        const result = await respond(options, url);
+        const status = Number(result?.status) || 200;  // Jobs also have a textual status.
+        return {ok: status < 400, status, json: async () => structuredClone(result)};
+      }
       return {json: async () => ({api: "", login: "https://login.example", client: "client", provider})};
     }
   });
   vm.runInContext(script, context);
   await new Promise(resolve => setImmediate(resolve));
-  return { getElementById, location, sessionStorage, calls, context };
+  return { getElementById, location, sessionStorage, localStorage, calls, context };
 }
 
 {
@@ -102,7 +107,7 @@ test("Shortcut URL waits for login without submitting any jobs", async () => {
   assert.equal(app.sessionStorage.prefill, url);
   assert.deepEqual(app.calls, ["config.json"]);
   app.location.search = "";
-  app.sessionStorage.token = "example";
+  app.localStorage.token = "example";
   await vm.runInContext("authenticate()", app.context);
   assert.equal(app.getElementById("link").value, url);
   assert.equal(app.sessionStorage.prefill, undefined);
@@ -148,7 +153,7 @@ const tabs = {
 
 test("login warms other tabs and repeated navigation needs no requests", async () => {
   const app = await load("Google", "", (_, path) => tabs[path]);
-  app.sessionStorage.token = "example";
+  app.localStorage.token = "example";
   await vm.runInContext("authenticate()", app.context);
   await new Promise(resolve => setImmediate(resolve));
   for (const tab of ["feeds", "settings", "library", "feeds"]) {
@@ -161,7 +166,7 @@ test("login warms other tabs and repeated navigation needs no requests", async (
 test("a pending prefetch is shared and cannot replace another tab", async () => {
   const slow = Promise.withResolvers();
   const app = await load("Google", "", (_, path) => path === "/feeds" ? slow.promise : tabs[path]);
-  app.sessionStorage.token = "example";
+  app.localStorage.token = "example";
   await vm.runInContext("authenticate()", app.context);
   const waiting = vm.runInContext('switchTo("feeds")', app.context);
   await vm.runInContext('switchTo("library")', app.context);
@@ -273,4 +278,72 @@ test("blank inputs retain saved dates and replacement cookies clear obsolete dat
   assert.deepEqual(changes().expiries, {...expiries, session:""});
   app.getElementById("clear-cookies").checked = true;
   assert.deepEqual(changes(), {substack_session_cookie:"", substack_connect_cookies:{}, expiries:{}});
+});
+
+const saved = {token: "old", refresh: "refresh"};
+const signIn = "https://login.example/oauth2/";
+const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+
+// An API that accepts only the renewed token, with a configurable token endpoint.
+const expired = renew => (options, url) => url.startsWith(signIn) ? renew(options, url) :
+  options.headers.Authorization === "Bearer new" ? tabs[url] || {dictionaries: [], devices: []} : {status: 401};
+
+test("a saved sign-in renews its expired access token once for parallel requests", async () => {
+  let body;
+  const app = await load("Google", "", expired(options => {
+    body = options.body;
+    return {access_token: "new"};
+  }), saved);
+  await settle();
+  assert.equal(body.get("grant_type"), "refresh_token");
+  assert.equal(body.get("refresh_token"), "refresh");
+  assert.equal(app.localStorage.token, "new");
+  assert.equal(app.localStorage.refresh, "refresh");
+  assert.equal(vm.runInContext("items[0].id", app.context), "book");
+  app.localStorage.token = "old";
+  await vm.runInContext('Promise.all([api("/jobs"), api("/feeds"), api("/settings")])', app.context);
+  assert.equal(app.calls.filter(url => url === signIn + "token").length, 2);
+});
+
+test("a rejected renewal ends the sign-in", async () => {
+  const app = await load("Google", "", expired(() => ({status: 400})), saved);
+  await settle();
+  assert.equal(app.localStorage.token, undefined);
+  assert.equal(app.localStorage.refresh, undefined);
+  assert.equal(app.getElementById("welcome").hidden, false);
+  assert.match(app.getElementById("notice").textContent, /expired/);
+});
+
+test("being offline or a server error keeps the sign-in", async () => {
+  for (const renew of [() => ({status: 503}), () => { throw Error("offline"); }]) {
+    const app = await load("Google", "", expired(renew), saved);
+    await settle();
+    assert.equal(app.localStorage.refresh, "refresh");
+    assert.equal(app.getElementById("workspace").hidden, false);
+    assert.equal(app.getElementById("notice").hidden, false);
+  }
+});
+
+test("a forged callback does not end a saved sign-in", async () => {
+  const app = await load("Google", "?error=x&state=y", (_, url) => tabs[url], {...saved, token: "new"});
+  await settle();
+  assert.equal(app.localStorage.refresh, "refresh");
+  assert.equal(app.getElementById("workspace").hidden, false);
+});
+
+test("signing out revokes the refresh token, even offline or during a renewal", async () => {
+  const slow = Promise.withResolvers();
+  let revoked;
+  const app = await load("Google", "", expired((options, url) => {
+    if (url.endsWith("/token")) return slow.promise;
+    revoked = options.body.get("token");
+    throw Error("offline");
+  }), saved);
+  await app.getElementById("account").click({preventDefault() {}});
+  assert.equal(revoked, "refresh");
+  assert.equal(app.location.next.pathname, "/logout");
+  slow.resolve({access_token: "new"});
+  await settle();
+  assert.equal(app.localStorage.token, undefined);
+  assert.equal(app.localStorage.refresh, undefined);
 });

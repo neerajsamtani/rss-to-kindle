@@ -147,6 +147,10 @@ class StackTests(unittest.TestCase):
                 "SupportedIdentityProviders": [{"Ref": "Google"}],
                 "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH"],
                 "AllowedOAuthFlows": ["code"],
+                "AccessTokenValidity": 60,
+                "RefreshTokenValidity": 30 * 24 * 60,
+                "TokenValidityUnits": {"AccessToken": "minutes", "RefreshToken": "minutes"},
+                "EnableTokenRevocation": True,
             },
         )
         template.has_resource_properties(

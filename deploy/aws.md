@@ -36,7 +36,10 @@ reuse it from `.aws-build/`.
 4. Enter the client ID and secret at the prompts. Use the primary email Google reports for the owner. The command updates the existing stack using masked CloudFormation parameters for the owner and secret. Keep these values out of Git and restrict administrative access to Cognito and Lambda.
 5. Open the CloudFront URL and choose **Continue with Google**. Cognito redirects directly to Google. A Lambda checks the verified email before registration and token issuance. The configured owner administers invitations. Only the owner and invited Google accounts can sign in. Previously issued access tokens may remain valid until expiry.
 
-The app uses authorization code flow with PKCE and holds its access token in session storage.
+The app uses authorization code flow with PKCE and keeps its tokens in local storage, so a browser
+stays signed in for 30 days. It renews the one-hour access token with a refresh token, and each
+renewal checks the invitation again. **Sign out** revokes the refresh token. Safari may delete the
+tokens sooner after seven days of browser use without a visit.
 Repeat the command to rotate the Google client credentials. Normal CDK deployments reuse
 the existing stack parameters. No Google credentials are needed in GitHub Actions.
 

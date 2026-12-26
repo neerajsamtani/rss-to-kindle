@@ -1,6 +1,8 @@
 """AWS library client against dev/library_server.py, on each configured device."""
 
+import json
 import re
+import urllib.request
 
 from playwright.sync_api import Page, expect
 
@@ -279,6 +281,39 @@ class LibraryTests:
         page.click("#send")
         expect(page.locator("#notice")).to_contain_text("Session expired")
         expect(page.locator("#welcome")).to_be_visible()
+
+    def test_sign_in_survives_closing_the_tab_and_hourly_expiry(self):
+        page = self.sign_in("owner")
+        expect(page.locator("#rows .job-card")).to_have_count(30)
+        page.wait_for_load_state("networkidle")
+        context = page.context
+        page.close()
+        server.post("dev/expire-access")
+        page = context.new_page()
+        renewals = []
+        page.on("request", lambda r: r.url.endswith("/oauth2/token") and renewals.append(r))
+        page.goto(server.url)
+        expect(page.locator("#rows .job-card")).to_have_count(30)
+        expect(page.locator("#welcome")).to_be_hidden()
+        expect(page.locator("#notice")).to_be_hidden()
+        page.wait_for_load_state("networkidle")
+        self.assertEqual(len(renewals), 1)
+        self.assert_fits_width(page)
+        self.shot(page, "reopened")
+
+    def test_signing_out_revokes_and_reaches_other_tabs(self):
+        page = self.sign_in("owner")
+        expect(page.locator("#workspace")).to_be_visible()
+        other = page.context.new_page()
+        other.goto(server.url)
+        expect(other.locator("#workspace")).to_be_visible()
+        with page.expect_response("**/oauth2/revoke"):
+            page.click("#account")
+        expect(page.locator("#welcome")).to_be_visible()
+        expect(other.locator("#welcome")).to_be_visible()
+        expect(other.locator("#workspace")).to_be_hidden()
+        with urllib.request.urlopen(server.url + "dev/state") as state:
+            self.assertEqual(json.load(state)["sessions"], 0)
 
     def test_sign_out_and_back_in(self):
         page = self.sign_in("owner")

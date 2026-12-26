@@ -152,6 +152,10 @@ class KindleStack(cdk.Stack):
             "Web",
             generate_secret=False,
             prevent_user_existence_errors=True,
+            # The browser renews its hourly access token until the refresh token expires.
+            access_token_validity=D.hours(1),
+            refresh_token_validity=D.days(30),
+            enable_token_revocation=True,
             o_auth=cognito.OAuthSettings(
                 flows=cognito.OAuthFlows(authorization_code_grant=True),
                 scopes=[cognito.OAuthScope.OPENID],

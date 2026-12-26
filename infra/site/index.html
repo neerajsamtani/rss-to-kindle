@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="library.css">
   <script>
     // Hide the sign-in screen before first paint while a saved session or sign-in redirect loads.
-    if (sessionStorage.token || /[?&](code|error)=/.test(location.search))
+    if (localStorage.token || /[?&](code|error)=/.test(location.search))
       document.documentElement.dataset.auth = "pending";
   </script>
   <script type="module" src="library.js"></script>

@@ -88,6 +88,7 @@ PERSONAS = {
 lock = threading.RLock()
 codes: dict[str, dict] = {}
 tokens: dict[str, str] = {}
+refresh_tokens: dict[str, str] = {}
 _mock = None
 _real_client = boto3.client
 
@@ -304,6 +305,7 @@ def reset() -> None:
         _mock.start()
         codes.clear()
         tokens.clear()
+        refresh_tokens.clear()
         seed()
 
 
@@ -473,9 +475,20 @@ def create_app() -> Flask:
         )
         return redirect(args["redirect_uri"] + "?" + urlencode({"code": code, "state": state}))
 
+    def issue(persona: str) -> str:
+        access = "dev." + secrets.token_urlsafe(24)
+        tokens[access] = persona
+        return access
+
     @app.post("/dev-login/oauth2/token")
     def token():
         form = request.form
+        if form.get("grant_type") == "refresh_token":
+            persona = refresh_tokens.get(form.get("refresh_token", ""))
+            if not persona or form.get("client_id") != CLIENT_ID:
+                return jsonify(error="invalid_grant"), 400
+            # Like Cognito without rotation, the reply has no new refresh token.
+            return jsonify(access_token=issue(persona), token_type="Bearer", expires_in=3600)
         grant = codes.pop(form.get("code", ""), None)
         verifier = form.get("code_verifier", "").encode()
         if (
@@ -487,9 +500,21 @@ def create_app() -> Flask:
             or _b64(hashlib.sha256(verifier).digest()) != grant["challenge"]
         ):
             return jsonify(error="invalid_grant"), 400
-        access = "dev." + secrets.token_urlsafe(24)
-        tokens[access] = grant["persona"]
-        return jsonify(access_token=access, token_type="Bearer", expires_in=3600)
+        refresh = "dev-refresh." + secrets.token_urlsafe(24)
+        refresh_tokens[refresh] = grant["persona"]
+        return jsonify(
+            access_token=issue(grant["persona"]),
+            refresh_token=refresh,
+            token_type="Bearer",
+            expires_in=3600,
+        )
+
+    @app.post("/dev-login/oauth2/revoke")
+    def revoke():
+        if request.form.get("client_id") != CLIENT_ID:
+            return jsonify(error="invalid_client"), 400
+        refresh_tokens.pop(request.form.get("token", ""), None)
+        return "", 200
 
     @app.get("/dev-login/logout")
     def logout():
@@ -591,13 +616,19 @@ def create_app() -> Flask:
     @app.post("/dev/expire")
     def dev_expire():
         tokens.clear()
+        refresh_tokens.clear()
+        return jsonify(ok=True)
+
+    @app.post("/dev/expire-access")
+    def dev_expire_access():
+        tokens.clear()
         return jsonify(ok=True)
 
     @app.get("/dev/state")
     def dev_state():
         return jsonify(
             personas={k: {"email": p.email, "sub": p.sub} for k, p in PERSONAS.items()},
-            sessions=len(tokens),
+            sessions=len(refresh_tokens),
         )
 
     @app.get("/")

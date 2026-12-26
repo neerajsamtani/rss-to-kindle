@@ -1,5 +1,7 @@
 const $ = id => document.getElementById(id);
 const storage = sessionStorage;
+// The sign-in outlives the tab. Everything else, including the PKCE exchange, stays in one tab.
+const session = localStorage;
 const redirect = location.origin + "/";
 let config, mode, cursor, timer, section = "library", items = [], generation = 0;
 
@@ -25,17 +27,29 @@ function encode(bytes) {
     .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
+function forgetSession() {
+  session.removeItem("token");
+  session.removeItem("refresh");
+}
+
+function signOut() {
+  cache.clear();
+  pending.clear();
+  clearTimeout(timer);
+  // Best effort: signing out here must work offline. No-cors because the reply is never read,
+  // and keepalive because the page navigates away immediately.
+  if (session.refresh) fetch(config.login + "/oauth2/revoke", {
+    method: "POST", mode: "no-cors", keepalive: true,
+    body: new URLSearchParams({token: session.refresh, client_id: config.client})
+  }).catch(() => {});
+  forgetSession();
+  storage.clear();
+  location.assign(config.login + "/logout?" + new URLSearchParams({
+    client_id: config.client, logout_uri: redirect
+  }));
+}
+
 async function signIn() {
-  if (storage.token) {
-    cache.clear();
-    pending.clear();
-    clearTimeout(timer);
-    storage.clear();
-    location.assign(config.login + "/logout?" + new URLSearchParams({
-      client_id: config.client, logout_uri: redirect
-    }));
-    return;
-  }
   storage.state = crypto.randomUUID();
   storage.verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(storage.verifier));
@@ -46,7 +60,7 @@ async function signIn() {
   }));
 }
 
-async function authenticate() {
+async function finishSignIn() {
   const params = new URLSearchParams(location.search);
   if (params.has("url") && !params.has("code") && !params.has("error")) {
     const shared = params.get("url").trim();
@@ -73,9 +87,20 @@ async function authenticate() {
     });
     storage.removeItem("verifier");
     if (!response.ok) throw Error("Sign-in expired. Please sign in again.");
-    storage.token = (await response.json()).access_token;
+    const tokens = await response.json();
+    session.token = tokens.access_token;
+    session.refresh = tokens.refresh_token;
   }
-  if (storage.token) {
+}
+
+async function authenticate() {
+  try { await finishSignIn(); }
+  catch (error) {
+    // A stale or forged callback must not end a sign-in that still works.
+    if (!session.token) throw error;
+    notice(error.message);
+  }
+  if (session.token) {
     $("account").hidden = false;
     $("welcome").hidden = true;
     $("intro").hidden = false;
@@ -92,17 +117,43 @@ async function authenticate() {
   }
 }
 
+let renewal;
+// Swap an expired access token for a new one. Parallel requests share one renewal. Returns false
+// when the sign-in is over, and throws when it may still be valid, such as while offline.
+function renew(expired) {
+  if (session.token && session.token !== expired) return true;  // Another tab or request did it.
+  if (!session.refresh) return false;
+  return renewal ??= (async () => {
+    const refresh = session.refresh;
+    const response = await fetch(config.login + "/oauth2/token", {
+      method: "POST", body: new URLSearchParams({
+        grant_type: "refresh_token", client_id: config.client, refresh_token: refresh
+      })
+    });
+    if (response.status === 400 || response.status === 401) return false;
+    if (!response.ok) throw Error("Couldn’t renew your sign-in. Try again.");
+    const {access_token} = await response.json();
+    // Don't restore a session that was signed out while this was in flight.
+    if (session.refresh !== refresh) return false;
+    session.token = access_token;
+    return true;
+  })().finally(() => { renewal = undefined; });
+}
+
 async function api(path, method = "GET", body) {
-  const response = await fetch(config.api + path, {
-    method, headers: { Authorization: "Bearer " + storage.token, "Content-Type": "application/json" },
+  const send = () => fetch(config.api + path, {
+    method, headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
+  const token = session.token;
+  let response = await send();
+  if (response.status === 401 && await renew(token)) response = await send();
   if (response.status === 401 || response.status === 403) {
     ++generation;
     clearTimeout(timer);
     cache.clear();
     pending.clear();
-    storage.removeItem("token");
+    forgetSession();
     $("workspace").hidden = true;
     $("expiry-warning").hidden = true;
     $("account").hidden = true;
@@ -511,7 +562,7 @@ async function refresh(older = false) {
     }
     if (current === generation && page) display(page);
   } catch (error) {
-    if (current === generation || !storage.token) throw error;
+    if (current === generation || !session.token) throw error;
   }
 }
 
@@ -577,7 +628,7 @@ async function submit(fields) {
   await switchTo("library");
 }
 
-action($("account"), signIn);
+action($("account"), signOut);
 action($("enter"), signIn);
 action($("submit"), () => submit({url: $("link").value.trim()}), "submit");
 action($("subscribe"), async () => {
@@ -749,6 +800,10 @@ action($("copy-command"), async () => {
 });
 document.querySelectorAll("nav button").forEach(button => action(button, () => switchTo(button.id)));
 action($("more"), () => refresh(true));
+// Another tab signed in or out. Reload so this one never shows a different reader's library.
+addEventListener("storage", event => {
+  if (event.key === "refresh" || event.key === null) location.reload();
+});
 fetch("config.json").then(response => response.json()).then(async settings => {
   config = settings;
   const google = config.provider === "Google";
@@ -758,10 +813,12 @@ fetch("config.json").then(response => response.json()).then(async settings => {
   if (!google && config.provider !== "Dev") throw Error("Google sign-in setup is pending.");
   try { await authenticate(); }
   catch (error) {
-    storage.removeItem("token");
-    $("account").hidden = true;
-    $("workspace").hidden = $("intro").hidden = true;
-    $("welcome").hidden = false;
+    // Keep the sign-in when only loading failed, such as opening the page while offline.
+    if (!session.token) {
+      $("account").hidden = true;
+      $("workspace").hidden = $("intro").hidden = true;
+      $("welcome").hidden = false;
+    }
     throw error;
   }
   finally { $("enter").disabled = false; }

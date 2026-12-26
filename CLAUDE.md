@@ -57,7 +57,8 @@ exchange. Personas: `owner` (admin, sees invitations), `reader` (invited), `revo
 then the API returns 403) and `stranger` (Cognito-style rejection at sign-in). The real API
 handler runs against moto with seeded jobs (over one page of history), feeds, guides and settings. A
 simulated worker moves new jobs to `ready` in about two seconds; URLs containing `fail` fail.
-`POST /dev/reset` restores the seed data and `POST /dev/expire` ends every session.
+`POST /dev/reset` restores the seed data, `POST /dev/expire` ends every session and
+`POST /dev/expire-access` expires only the access tokens, which the client then renews.
 
 `dev.web_server` adds the `Tailscale-User-Login` header for the owner (`--login` changes it) and
 uses a simulated pipeline instead of SMTP.
